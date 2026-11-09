@@ -1,0 +1,13 @@
+services:
+  bot:
+    build:
+      context: .
+      target: runtime
+    env_file: .env
+    restart: unless-stopped
+    ports:
+      # Soulseek listening ports: peers connect back to these to deliver
+      # search results. Forward the same ports on your router for the best
+      # result coverage (the bot works without it, with fewer results).
+      - "${SOULSEEK_LISTEN_PORT:-60000}:${SOULSEEK_LISTEN_PORT:-60000}"
+      - "${SOULSEEK_OBFUSCATED_PORT:-60001}:${SOULSEEK_OBFUSCATED_PORT:-60001}"

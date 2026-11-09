@@ -1,0 +1,2 @@
+# Normalize line endings: the project deploys to Linux containers.
+* text=auto eol=lf
