@@ -46,9 +46,7 @@ HELP_TEXT = """\
 
 <b>Commands</b>
 /start — introduce the bot
-/help — this message
-
-<em>Coming soon: one-tap downloads of the selected file right here in chat.</em>"""
+/help — this message"""
 
 UNKNOWN_COMMAND_TEXT = """\
 🤷 Unknown command. Try /help — or just type what you are looking for!"""
