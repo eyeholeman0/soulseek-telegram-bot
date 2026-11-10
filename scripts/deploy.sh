@@ -44,5 +44,6 @@ fi
 REMOTE
 
 echo ">> Rebuilding and restarting containers"
-ssh "$HOST" "cd '$REMOTE_DIR' && docker compose up -d --build && docker compose ps"
+# sudo: the deploy user on the VPS is not in the docker group (passwordless sudo).
+ssh "$HOST" "cd '$REMOTE_DIR' && sudo docker compose up -d --build && sudo docker compose ps"
 echo ">> Deployed $(git rev-parse --short HEAD) to $HOST:$REMOTE_DIR"
