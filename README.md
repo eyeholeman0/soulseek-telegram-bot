@@ -58,13 +58,19 @@ docker run --rm soulseek-bot-test
 
 ## Deploying to a server
 
-`scripts/deploy.sh` ships the **committed** tree to a server over SSH and
-replaces the deployed copy in place — the server needs no git checkout and no
-git credentials (the old copy is wiped except for its `.env`):
+`scripts/deploy.sh` (POSIX) and `scripts/deploy.ps1` (PowerShell/Windows) ship
+the **committed** tree to a server over SSH and replace the deployed copy in
+place — the server needs no git checkout and no git credentials (the old copy
+is wiped except for its `.env`):
 
 ```bash
 scripts/deploy.sh                        # → personal-vps:/opt/soulseek-telegram-bot
 scripts/deploy.sh my-host /srv/the-bot   # other host/directory
+```
+
+```powershell
+scripts\deploy.ps1                                          # → personal-vps:/opt/soulseek-telegram-bot
+scripts\deploy.ps1 -SshHost my-host -RemoteDir /srv/the-bot  # other host/directory
 ```
 
 It runs `git archive HEAD` locally, copies the payload over `scp`, unpacks it
