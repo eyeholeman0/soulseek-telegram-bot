@@ -2,7 +2,8 @@
 
 A Telegram bot that searches [Soulseek](https://www.slsknet.org) and delivers
 the files right in the chat — paginated results with live progress, file
-details, and downloads sent as Telegram documents.
+details, and downloads delivered byte-for-byte (music arrives as Telegram
+audio with its metadata intact).
 
 > **Status:** search and downloads are implemented and tested. Large files
 > (up to 2 GB, e.g. big FLACs) work through an optional local Telegram Bot
@@ -19,8 +20,8 @@ details, and downloads sent as Telegram documents.
    bitrate, sources, best available peer).
 4. Browse with ◀️ Prev / Next ▶️, close with ✖️, or just type a new query.
 5. Tap ⬇️ Download: the bot fetches the file from the best source (live
-   progress: queue position, percent, speed) and sends it to you as a
-   document.
+   progress: queue position, percent, speed) and delivers it right here —
+   music as a Telegram **audio** message, everything else as a document.
 
 ## Requirements
 
@@ -90,7 +91,7 @@ startup.
 | `MAX_RESULTS` | `200` | Unique results kept per search (10–1000); the search stops early once reached |
 | `SEARCH_MIN_LENGTH` / `SEARCH_MAX_LENGTH` | `3` / `100` | Query length bounds |
 | `DOWNLOADS_DIR` | `downloads` | Where finished downloads are stored (and shared back) |
-| `MAX_UPLOAD_MB` | `50` | Largest file to send as a document (≤ 2000 with a local Bot API server) |
+| `MAX_UPLOAD_MB` | `50` | Largest file to deliver (≤ 2000 with a local Bot API server) |
 | `DOWNLOAD_RETENTION_MB` | `10240` | Disk budget for the downloads folder; oldest files pruned past it |
 | `SHARE_DOWNLOADS` | `true` | Share the downloads folder back with Soulseek (reciprocity) |
 | `TELEGRAM_API_BASE_URL` | *(empty)* | Local Bot API server URL, e.g. `http://telegram-bot-api:8081/bot`. Empty = cloud API |
@@ -143,6 +144,18 @@ nothing. Other Soulseek users can browse and download whatever is in that
 folder — it is pruned to `DOWNLOAD_RETENTION_MB` (oldest files first), which
 also bounds what others can see. Set `SHARE_DOWNLOADS=false` to stay private.
 
+### Music metadata
+
+Files are delivered **byte-for-byte**: every embedded tag — artist, title,
+album, cover art, embedded lyrics — stays inside the audio file exactly as
+the peer shared it. Nothing is rewritten, stripped or sent separately.
+
+Music files additionally go out as Telegram **audio** messages (so the
+player shows title, artist, cover and duration instead of a bare filename).
+Those display fields are read out of the file's own tags and mirrored into
+the audio message; the file itself keeps everything. Telegram refuses an
+audio message for some formats — the same bytes then arrive as a document.
+
 ### Big files — local Bot API server
 
 Telegram's cloud Bot API caps bot uploads at **50 MB** (Telegram Premium does
@@ -163,8 +176,9 @@ compose profile:
 
 ## Tests
 
-222 tests cover configuration parsing, domain models (aggregation, paging,
-downloads), message formatting, keyboard/callback encoding, the search
+236 tests cover configuration parsing, domain models (aggregation, paging,
+downloads), music metadata extraction (every embedded field, cover art,
+lyrics), message formatting, keyboard/callback encoding, the search
 service, access control, download pruning, every handler flow (with fake
 Telegram/Soulseek doubles) and the Soulseek adapter (against real `aioslsk`
 model objects).
@@ -182,6 +196,7 @@ src/soulseek_bot/
 ├── app.py                  # Application factory + entry point (main)
 ├── config.py               # env/.env settings, validated, fail-fast
 ├── exceptions.py           # one exception hierarchy for the project
+├── media.py                # music tag reader (read-only; every embedded field)
 ├── models.py               # Source, FileMatch, SearchSession, Page, DownloadProgress
 ├── soulseek/
 │   ├── client.py           # SoulseekClient protocol (what the bot needs)

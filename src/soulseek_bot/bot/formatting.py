@@ -211,8 +211,8 @@ def format_download_sending(name: str) -> str:
 
 
 def format_download_complete(name: str) -> str:
-    """Shown after the document has been handed to Telegram."""
-    return f"✅ <b>Done</b> {esc(name)} was sent as a document."
+    """Shown after the file has been handed to Telegram."""
+    return f"✅ <b>Done</b> {esc(name)} was sent."
 
 
 def format_download_failed(name: str, reason: str | None = None) -> str:

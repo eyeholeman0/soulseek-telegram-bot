@@ -97,6 +97,9 @@ class FakeUser:
 class FakeMessage:
     """Records replies and edits instead of calling the Telegram API."""
 
+    audio_error: Exception | None = None
+    """When set (by a test), ``reply_audio`` raises it — for fallback tests."""
+
     def __init__(self, text: str = "", chat_id: int = 100) -> None:
         self.text = text
         self.chat_id = chat_id
@@ -111,7 +114,18 @@ class FakeMessage:
     async def reply_document(self, document: Any = None, **kwargs: Any) -> FakeMessage:
         message = FakeMessage(text="[document]", chat_id=self.chat_id)
         message.document = document
+        message.document_bytes = getattr(document, "input_file_content", None)
         message.document_kwargs = kwargs
+        self.replies.append(message)
+        return message
+
+    async def reply_audio(self, audio: Any = None, **kwargs: Any) -> FakeMessage:
+        if FakeMessage.audio_error is not None:
+            raise FakeMessage.audio_error
+        message = FakeMessage(text="[audio]", chat_id=self.chat_id)
+        message.audio = audio
+        message.audio_bytes = getattr(audio, "input_file_content", None)
+        message.audio_kwargs = kwargs
         self.replies.append(message)
         return message
 

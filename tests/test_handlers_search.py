@@ -2,20 +2,25 @@
 
 from __future__ import annotations
 
+from telegram.error import BadRequest
+
 from soulseek_bot.bot.handlers.search import SearchHandlers
 from soulseek_bot.bot.keyboards import decode_callback
 from soulseek_bot.config import Settings
 from soulseek_bot.exceptions import SoulseekConnectionError
+from soulseek_bot.media import read_audio_info
 from soulseek_bot.models import DownloadProgress, DownloadState
 from soulseek_bot.services.access import AccessControl
 from soulseek_bot.services.search_service import SearchService
 from tests.fakes import (
     FakeContext,
+    FakeMessage,
     FakeSoulseekClient,
     make_callback_update,
     make_source,
     make_text_update,
 )
+from tests.test_media import cover_png, make_tagged_wav
 
 
 def unique_sources(count: int) -> list:
@@ -42,9 +47,9 @@ def session_token_from(markup) -> str:
     return token
 
 
-async def searched(handlers, fake_client: FakeSoulseekClient, context, count=5):
+async def searched(handlers, fake_client: FakeSoulseekClient, context, count=5, sources=None):
     """Run a full search and return ``(status_message, session_token)``."""
-    fake_client.batches = [unique_sources(count)]
+    fake_client.batches = [sources if sources is not None else unique_sources(count)]
     message = await start_search(handlers, fake_client, context)
     status = message.replies[-1]
     markup = status.edits[-1][1]["reply_markup"]
@@ -243,23 +248,27 @@ class TestCallbacks:
         assert "private" in text
 
 
-class TestDownloads:
-    """The download button: fetch from the peer, deliver as a document."""
+def download_settings(tmp_path, **overrides) -> Settings:
+    return Settings(
+        telegram_bot_token="1:x",
+        soulseek_username="u",
+        soulseek_password="p",
+        admin_user_id=1,
+        search_timeout=0.5,
+        results_per_page=2,
+        max_results=10,
+        downloads_dir=str(tmp_path / "downloads"),
+        **overrides,
+    )
 
-    async def test_download_sends_document_and_completes(
+
+class TestDownloads:
+    """The download button: fetch from the peer, deliver the file to Telegram."""
+
+    async def test_download_sends_music_as_audio_and_completes(
         self, service, fake_client, context, access, tmp_path
     ):
-        settings = Settings(
-            telegram_bot_token="1:x",
-            soulseek_username="u",
-            soulseek_password="p",
-            admin_user_id=1,
-            search_timeout=0.5,
-            results_per_page=2,
-            max_results=10,
-            downloads_dir=str(tmp_path / "downloads"),
-        )
-        handlers = SearchHandlers(settings, service, fake_client, access)
+        handlers = SearchHandlers(download_settings(tmp_path), service, fake_client, access)
         _, token = await searched(handlers, fake_client, context)
         payload = tmp_path / "song0.mp3"
         payload.write_bytes(b"music-bytes")
@@ -295,9 +304,117 @@ class TestDownloads:
         assert "Download complete" in status.edits[0][0]
         assert "Done" in status.last_edit_text
 
+        audio_reply = status.replies[-1]
+        assert audio_reply.text == "[audio]"
+        assert audio_reply.audio.filename == "song0.mp3"
+        # untagged file: display title falls back to the filename stem
+        assert audio_reply.audio_kwargs["title"] == "song0"
+        assert audio_reply.audio_kwargs["performer"] is None
+        assert "song0.mp3" in audio_reply.audio_kwargs["caption"]
+
+    async def test_download_mirrors_the_files_own_tags_and_preserves_them(
+        self, service, fake_client, context, access, tmp_path
+    ):
+        handlers = SearchHandlers(download_settings(tmp_path), service, fake_client, access)
+        _, token = await searched(
+            handlers,
+            fake_client,
+            context,
+            sources=[make_source(user="user0", filename="/f0/track.wav", size=100)],
+        )
+        payload = make_tagged_wav(
+            tmp_path / "track.wav", cover=cover_png(), lyrics="Around the world"
+        )
+        fake_client.download_progress = [
+            DownloadProgress(
+                "user0",
+                "/f0/track.wav",
+                DownloadState.COMPLETE,
+                total_bytes=100,
+                bytes_transferred=100,
+                local_path=str(payload),
+            ),
+        ]
+
+        update, query = make_callback_update(f"sd:{token}:0")
+        await handlers.on_callback(update, context)
+        await context.application.run_pending()
+
+        status = query.message.replies[-1]
+        audio_reply = status.replies[-1]
+        kwargs = audio_reply.audio_kwargs
+        # the display fields are read out of the file's own embedded tags
+        assert kwargs["title"] == "One More Time"
+        assert kwargs["performer"] == "Daft Punk"
+        assert kwargs["duration"] == 1
+        assert kwargs["thumbnail"] is not None
+        # and the file goes out byte-for-byte: every tag stays inside it
+        assert audio_reply.audio_bytes == payload.read_bytes()
+        again = read_audio_info(payload)
+        assert again.tags["album"] == "Discovery"
+        assert again.lyrics == "Around the world"
+
+    async def test_download_falls_back_to_a_document_when_audio_is_refused(
+        self, service, fake_client, context, access, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(FakeMessage, "audio_error", BadRequest("wrong file type"))
+        handlers = SearchHandlers(download_settings(tmp_path), service, fake_client, access)
+        _, token = await searched(handlers, fake_client, context)
+        payload = tmp_path / "song0.mp3"
+        payload.write_bytes(b"music-bytes")
+        fake_client.download_progress = [
+            DownloadProgress(
+                "user0",
+                "/f0/song0.mp3",
+                DownloadState.COMPLETE,
+                total_bytes=11,
+                bytes_transferred=11,
+                local_path=str(payload),
+            ),
+        ]
+
+        update, query = make_callback_update(f"sd:{token}:0")
+        await handlers.on_callback(update, context)
+        await context.application.run_pending()
+
+        status = query.message.replies[-1]
         document_reply = status.replies[-1]
+        assert document_reply.text == "[document]"
         assert document_reply.document.filename == "song0.mp3"
-        assert "song0.mp3" in document_reply.document_kwargs["caption"]
+        assert "Done" in status.last_edit_text
+
+    async def test_download_sends_non_music_as_a_document(
+        self, service, fake_client, context, access, tmp_path
+    ):
+        handlers = SearchHandlers(download_settings(tmp_path), service, fake_client, access)
+        _, token = await searched(
+            handlers,
+            fake_client,
+            context,
+            sources=[make_source(user="user0", filename="/f0/book.epub", size=100)],
+        )
+        payload = tmp_path / "book.epub"
+        payload.write_bytes(b"ebook-bytes")
+        fake_client.download_progress = [
+            DownloadProgress(
+                "user0",
+                "/f0/book.epub",
+                DownloadState.COMPLETE,
+                total_bytes=11,
+                bytes_transferred=11,
+                local_path=str(payload),
+            ),
+        ]
+
+        update, query = make_callback_update(f"sd:{token}:0")
+        await handlers.on_callback(update, context)
+        await context.application.run_pending()
+
+        status = query.message.replies[-1]
+        document_reply = status.replies[-1]
+        assert document_reply.text == "[document]"
+        assert document_reply.document.filename == "book.epub"
+        assert document_reply.document_bytes == b"ebook-bytes"
 
     async def test_oversized_download_is_refused(self, service, fake_client, context, access):
         settings = Settings(

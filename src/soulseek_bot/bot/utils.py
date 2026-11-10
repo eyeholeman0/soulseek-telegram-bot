@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import io
 import logging
+from pathlib import Path
 from typing import Any
 
 from telegram import InputFile, Message
 from telegram.constants import ParseMode
 from telegram.error import BadRequest, NetworkError, TelegramError, TimedOut
+
+from soulseek_bot.media import TrackInfo
 
 logger = logging.getLogger(__name__)
 
@@ -73,8 +77,8 @@ async def safe_reply(message: Message, text: str, **kwargs: Any) -> Message | No
         return None
 
 
-_DOCUMENT_SEND_TIMEOUT = 900.0
-"""Seconds allowed for uploading the document (big files on slow uplinks)."""
+_FILE_SEND_TIMEOUT = 900.0
+"""Seconds allowed for uploading a file (big files on slow uplinks)."""
 
 
 async def safe_send_document(
@@ -86,9 +90,10 @@ async def safe_send_document(
 ) -> Message | None:
     """Reply with the file at ``path`` as a document, never raising.
 
-    The upload gets generous timeouts — a multi-hundred-MB file legitimately
-    takes a while, and a timeout here must surface as a failed send (``None``),
-    not as a crashed download task.
+    The file is uploaded byte-for-byte — nothing reads or rewrites its
+    contents. The upload gets generous timeouts — a multi-hundred-MB file
+    legitimately takes a while, and a timeout here must surface as a failed
+    send (``None``), not as a crashed download task.
     """
     try:
         with open(path, "rb") as file_handle:
@@ -96,9 +101,9 @@ async def safe_send_document(
                 document=InputFile(file_handle, filename=filename),
                 caption=caption,
                 parse_mode=ParseMode.HTML,
-                read_timeout=_DOCUMENT_SEND_TIMEOUT,
-                write_timeout=_DOCUMENT_SEND_TIMEOUT,
-                connect_timeout=_DOCUMENT_SEND_TIMEOUT,
+                read_timeout=_FILE_SEND_TIMEOUT,
+                write_timeout=_FILE_SEND_TIMEOUT,
+                connect_timeout=_FILE_SEND_TIMEOUT,
             )
     except OSError as exc:
         logger.warning("Could not read file %s for upload: %s", path, exc)
@@ -106,3 +111,62 @@ async def safe_send_document(
     except (TelegramError, ValueError) as exc:
         logger.warning("Could not send document %s: %s", filename, exc)
         return None
+
+
+async def safe_send_audio(
+    message: Message,
+    path: str,
+    *,
+    filename: str,
+    caption: str | None = None,
+    track: TrackInfo | None = None,
+) -> Message | None:
+    """Reply with the music file at ``path`` as a Telegram audio, never raising.
+
+    The file is uploaded byte-for-byte: every embedded tag, cover picture and
+    lyric stays inside it. ``track`` (read from those same tags) is mirrored
+    into the audio message's display fields — ``title``/``performer``/
+    ``duration``/``thumbnail`` are how Telegram's music player shows artist
+    and cover; there is no other metadata path in the API.
+
+    If Telegram refuses the audio message (e.g. it dislikes the format), the
+    same bytes are sent as a document instead — better a plain file than a
+    failed download.
+    """
+    info = track or TrackInfo()
+    title = info.title or Path(filename).stem
+    with_thumbnail = info.thumbnail is not None
+    while True:
+        try:
+            with open(path, "rb") as file_handle:
+                kwargs: dict[str, Any] = {
+                    "audio": InputFile(file_handle, filename=filename),
+                    "caption": caption,
+                    "parse_mode": ParseMode.HTML,
+                    "duration": info.duration,
+                    "performer": info.artist,
+                    "title": title,
+                    "read_timeout": _FILE_SEND_TIMEOUT,
+                    "write_timeout": _FILE_SEND_TIMEOUT,
+                    "connect_timeout": _FILE_SEND_TIMEOUT,
+                }
+                if with_thumbnail:
+                    kwargs["thumbnail"] = InputFile(
+                        io.BytesIO(info.thumbnail or b""), filename="cover.jpg"
+                    )
+                return await message.reply_audio(**kwargs)
+        except OSError as exc:
+            logger.warning("Could not read file %s for upload: %s", path, exc)
+            return None
+        except BadRequest as exc:
+            if with_thumbnail:
+                # a bad thumbnail must not cost us the whole audio message
+                logger.info("Retrying %s as audio without the cover thumbnail: %s", filename, exc)
+                with_thumbnail = False
+                continue
+            logger.warning("Telegram refused %s as audio: %s", filename, exc)
+            break
+        except (TelegramError, ValueError) as exc:
+            logger.warning("Could not send audio %s: %s", filename, exc)
+            return None
+    return await safe_send_document(message, path, filename=filename, caption=caption)

@@ -54,10 +54,12 @@ from soulseek_bot.bot.utils import (
     safe_answer_callback,
     safe_edit_message,
     safe_reply,
+    safe_send_audio,
     safe_send_document,
 )
 from soulseek_bot.config import Settings
 from soulseek_bot.exceptions import SearchNotFoundError, SoulseekError
+from soulseek_bot.media import is_audio_filename, read_audio_info
 from soulseek_bot.models import DownloadProgress, DownloadState
 from soulseek_bot.services.access import AccessControl
 from soulseek_bot.services.search_service import SearchService
@@ -353,18 +355,34 @@ class SearchHandlers:
     async def _deliver_file(
         self, match, final: DownloadProgress, status_message, update_status
     ) -> None:
-        """Send the finished file as a Telegram document and tidy up."""
+        """Hand the finished file to Telegram and tidy up.
+
+        Music goes out as a Telegram **audio** message so players show title,
+        artist, cover and duration — mirrored from the tags inside the file,
+        which is uploaded byte-for-byte with every embedded field (including
+        lyrics) preserved. Anything else goes as a document.
+        """
         name = match.name
         await update_status(format_download_sending(name))
 
         sent = None
         if status_message is not None:
-            sent = await safe_send_document(
-                status_message,
-                final.local_path,
-                filename=match.name,
-                caption=f"⬇️ <b>{esc(name)}</b> • {human_size(match.size)}",
-            )
+            caption = f"⬇️ <b>{esc(name)}</b> • {human_size(match.size)}"
+            if is_audio_filename(name):
+                sent = await safe_send_audio(
+                    status_message,
+                    final.local_path,
+                    filename=match.name,
+                    caption=caption,
+                    track=read_audio_info(final.local_path),
+                )
+            else:
+                sent = await safe_send_document(
+                    status_message,
+                    final.local_path,
+                    filename=match.name,
+                    caption=caption,
+                )
 
         if sent is None:
             await update_status(format_download_failed(name, "Telegram refused the file upload"))
