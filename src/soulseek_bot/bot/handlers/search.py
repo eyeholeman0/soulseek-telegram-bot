@@ -112,7 +112,7 @@ class SearchHandlers:
             await safe_reply(
                 message,
                 f"Please type at least {self._settings.search_min_length} characters — "
-                f"for example: <code>daft punk discovery flac</code>",
+                f"for example: <code>drake jaded flac</code>",
             )
             return
         if len(query) > self._settings.search_max_length:

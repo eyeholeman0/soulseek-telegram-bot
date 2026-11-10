@@ -11,7 +11,7 @@ audio with its metadata intact).
 
 ## How it works
 
-1. Send the bot any query — `daft punk discovery flac` — as a normal message.
+1. Send the bot any query — `drake jaded flac` — as a normal message.
 2. The bot posts a status message and searches Soulseek while it updates the
    message live ("… 37 unique file(s) so far").
 3. When the search window closes — or as soon as `MAX_RESULTS` unique files

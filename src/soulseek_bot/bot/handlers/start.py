@@ -23,7 +23,7 @@ WELCOME_TEXT = """\
 Send me anything you are looking for — a song, an album, an audiobook, a \
 sample pack — and I will search Soulseek for it.
 
-<b>Example:</b> <code>daft punk discovery flac</code>
+<b>Example:</b> <code>drake jaded flac</code>
 
 Results appear in a live-updating message with buttons to browse them. \
 Tap a result for details.
