@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from telegram import Message
+from telegram import InputFile, Message
 from telegram.constants import ParseMode
 from telegram.error import BadRequest, NetworkError, TelegramError, TimedOut
 
@@ -70,4 +70,39 @@ async def safe_reply(message: Message, text: str, **kwargs: Any) -> Message | No
         return await message.reply_text(text, parse_mode=ParseMode.HTML, **kwargs)
     except TelegramError as exc:
         logger.warning("Could not send reply: %s", exc)
+        return None
+
+
+_DOCUMENT_SEND_TIMEOUT = 900.0
+"""Seconds allowed for uploading the document (big files on slow uplinks)."""
+
+
+async def safe_send_document(
+    message: Message,
+    path: str,
+    *,
+    filename: str,
+    caption: str | None = None,
+) -> Message | None:
+    """Reply with the file at ``path`` as a document, never raising.
+
+    The upload gets generous timeouts — a multi-hundred-MB file legitimately
+    takes a while, and a timeout here must surface as a failed send (``None``),
+    not as a crashed download task.
+    """
+    try:
+        with open(path, "rb") as file_handle:
+            return await message.reply_document(
+                document=InputFile(file_handle, filename=filename),
+                caption=caption,
+                parse_mode=ParseMode.HTML,
+                read_timeout=_DOCUMENT_SEND_TIMEOUT,
+                write_timeout=_DOCUMENT_SEND_TIMEOUT,
+                connect_timeout=_DOCUMENT_SEND_TIMEOUT,
+            )
+    except OSError as exc:
+        logger.warning("Could not read file %s for upload: %s", path, exc)
+        return None
+    except (TelegramError, ValueError) as exc:
+        logger.warning("Could not send document %s: %s", filename, exc)
         return None

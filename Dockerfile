@@ -37,10 +37,12 @@ CMD ["python", "-m", "pytest", "-v"]
 # ---------------------------------------------------------------------------
 FROM base AS runtime
 
-# Ports peers connect back to for search results (see .env.example).
+# Ports peers connect back to for search results and transfers (see .env.example).
 EXPOSE 60000 60001
 
-RUN useradd --create-home --uid 1000 bot
+RUN useradd --create-home --uid 1000 bot \
+    && mkdir -p /data/downloads \
+    && chown -R bot:bot /data
 USER bot
 
 CMD ["python", "-m", "soulseek_bot"]

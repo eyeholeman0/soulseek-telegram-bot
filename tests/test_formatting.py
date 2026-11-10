@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import pytest
-from tests.fakes import make_source
 
 from soulseek_bot.bot.formatting import (
     esc,
+    format_download_complete,
+    format_download_failed,
+    format_download_progress,
+    format_download_queued,
     format_match_detail,
     format_no_results,
     format_results_page,
@@ -16,7 +19,14 @@ from soulseek_bot.bot.formatting import (
     human_size,
     truncate_middle,
 )
-from soulseek_bot.models import SearchSession, aggregate_sources, paginate
+from soulseek_bot.models import (
+    DownloadProgress,
+    DownloadState,
+    SearchSession,
+    aggregate_sources,
+    paginate,
+)
+from tests.fakes import make_source
 
 
 class TestHumanSize:
@@ -147,3 +157,57 @@ class TestMessages:
         assert "bare" in text
         assert "1 user" in text
         assert "Format" not in text  # no extension/bitrate info available
+
+
+class TestDownloadFormatting:
+    def test_queued_message(self):
+        text = format_download_queued("song.mp3", "alice", 5_000_000)
+
+        assert "Download queued" in text
+        assert "song.mp3" in text
+        assert "alice" in text
+
+    def test_progress_shows_bar_and_speed(self):
+        progress = DownloadProgress(
+            "alice",
+            "/m/song.mp3",
+            DownloadState.TRANSFERRING,
+            total_bytes=200,
+            bytes_transferred=100,
+            speed_bps=50.0,
+        )
+
+        text = format_download_progress("song.mp3", progress)
+
+        assert "Downloading" in text
+        assert "50%" in text
+        assert "▓" in text
+        assert "/s" in text
+
+    def test_progress_falls_back_to_expected_size(self):
+        progress = DownloadProgress(
+            "alice", "/m/song.mp3", DownloadState.TRANSFERRING, bytes_transferred=25
+        )
+
+        text = format_download_progress("song.mp3", progress, expected_size=100)
+
+        assert "25%" in text
+
+    def test_queued_progress_shows_queue_position(self):
+        progress = DownloadProgress("alice", "/m/song.mp3", DownloadState.QUEUED, place_in_queue=4)
+
+        text = format_download_progress("song.mp3", progress)
+
+        assert "position <b>4</b>" in text
+
+    def test_failed_message_escapes_reason(self):
+        text = format_download_failed("song.mp3", "user <b>blocked</b> us")
+
+        assert "Download failed" in text
+        assert "&lt;b&gt;blocked&lt;/b&gt;" in text
+
+    def test_complete_message(self):
+        text = format_download_complete("song.mp3")
+
+        assert "Done" in text
+        assert "song.mp3" in text

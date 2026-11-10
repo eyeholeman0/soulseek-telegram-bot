@@ -5,9 +5,37 @@ services:
       target: runtime
     env_file: .env
     restart: unless-stopped
+    environment:
+      # Container paths for the downloads volume shared back to Soulseek.
+      DOWNLOADS_DIR: /data/downloads
+    volumes:
+      - downloads:/data/downloads
     ports:
       # Soulseek listening ports: peers connect back to these to deliver
-      # search results. Forward the same ports on your router for the best
-      # result coverage (the bot works without it, with fewer results).
+      # search results AND to open transfer connections for downloads. Both
+      # must be open in the VPS/host firewall for downloads to work at all.
       - "${SOULSEEK_LISTEN_PORT:-60000}:${SOULSEEK_LISTEN_PORT:-60000}"
       - "${SOULSEEK_OBFUSCATED_PORT:-60001}:${SOULSEEK_OBFUSCATED_PORT:-60001}"
+
+  # Local Telegram Bot API server: lifts the bot's upload limit from 50 MB to
+  # 2000 MB so large FLACs can be delivered as documents. DISABLED by default
+  # (compose profile "local-api") — the bot runs fine without it at 50 MB.
+  # To enable: put TELEGRAM_API_ID / TELEGRAM_API_HASH in .env (from
+  # my.telegram.org), set TELEGRAM_API_BASE_URL=http://telegram-bot-api:8081/bot
+  # on the bot, then run: docker compose --profile local-api up -d
+  telegram-bot-api:
+    profiles: ["local-api"]
+    image: aiogram/telegram-bot-api:latest
+    restart: unless-stopped
+    environment:
+      TELEGRAM_API_ID: ${TELEGRAM_API_ID:-} # required when the profile is enabled
+      TELEGRAM_API_HASH: ${TELEGRAM_API_HASH:-} # required when the profile is enabled
+      TELEGRAM_LOCAL: "true" # enable the 2000 MB upload / unlimited download features
+    volumes:
+      - telegram-bot-api-data:/var/lib/telegram-bot-api
+    # No published ports: only the bot container talks to it, over the
+    # compose network at http://telegram-bot-api:8081/bot.
+
+volumes:
+  downloads:
+  telegram-bot-api-data:

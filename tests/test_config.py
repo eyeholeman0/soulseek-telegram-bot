@@ -183,3 +183,44 @@ def test_settings_are_immutable():
     )
     with pytest.raises(AttributeError):
         settings.search_timeout = 99.0  # type: ignore[misc]
+
+
+def test_download_settings_defaults(monkeypatch):
+    _set_required(monkeypatch)
+    for name in ("DOWNLOADS_DIR", "MAX_UPLOAD_MB", "DOWNLOAD_RETENTION_MB", "SHARE_DOWNLOADS"):
+        monkeypatch.delenv(name, raising=False)
+
+    settings = load_settings(env_file=NO_ENV)
+
+    assert settings.downloads_dir == "downloads"
+    assert settings.max_upload_mb == 50
+    assert settings.max_upload_bytes == 50 * 1024 * 1024
+    assert settings.download_retention_mb == 10_240
+    assert settings.share_downloads is True
+    assert settings.telegram_api_base_url == ""
+
+
+def test_download_settings_are_loaded(monkeypatch):
+    _set_required(monkeypatch)
+    monkeypatch.setenv("DOWNLOADS_DIR", "/data/downloads")
+    monkeypatch.setenv("MAX_UPLOAD_MB", "2000")
+    monkeypatch.setenv("DOWNLOAD_RETENTION_MB", "500")
+    monkeypatch.setenv("SHARE_DOWNLOADS", "false")
+    monkeypatch.setenv("TELEGRAM_API_BASE_URL", "http://telegram-bot-api:8081/bot")
+
+    settings = load_settings(env_file=NO_ENV)
+
+    assert settings.downloads_dir == "/data/downloads"
+    assert settings.max_upload_bytes == 2000 * 1024 * 1024
+    assert settings.download_retention_bytes == 500 * 1024 * 1024
+    assert settings.share_downloads is False
+    assert settings.telegram_api_base_url == "http://telegram-bot-api:8081/bot"
+
+
+@pytest.mark.parametrize("value", ["0", "2001", "-1"])
+def test_max_upload_mb_out_of_range_is_rejected(monkeypatch, value):
+    _set_required(monkeypatch)
+    monkeypatch.setenv("MAX_UPLOAD_MB", value)
+
+    with pytest.raises(ConfigurationError, match="MAX_UPLOAD_MB"):
+        load_settings(env_file=NO_ENV)

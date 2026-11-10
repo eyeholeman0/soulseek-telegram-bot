@@ -6,6 +6,7 @@ Telegram or the Soulseek wire protocol, which makes them easy to unit-test.
 
 from __future__ import annotations
 
+import enum
 import math
 import time
 import uuid
@@ -89,6 +90,52 @@ def _source_rank(source: Source) -> tuple[int, int, int]:
     queue = source.queue_length if source.queue_length is not None else 1_000_000
     speed = source.speed or 0
     return (no_free_slot, queue, -speed)
+
+
+class DownloadState(enum.Enum):
+    """Coarse lifecycle of one file download, as shown to the user."""
+
+    QUEUED = "queued"
+    """Waiting for the remote user to start sending (their queue / slots)."""
+    TRANSFERRING = "transferring"
+    """Bytes are actively flowing."""
+    COMPLETE = "complete"
+    """The file is fully on disk."""
+    FAILED = "failed"
+    """The download could not be completed (see the progress error text)."""
+    ABORTED = "aborted"
+    """The download was cancelled before it finished."""
+
+    @property
+    def is_terminal(self) -> bool:
+        """True for states after which no further progress will arrive."""
+        return self in (DownloadState.COMPLETE, DownloadState.FAILED, DownloadState.ABORTED)
+
+
+@dataclass(frozen=True, slots=True)
+class DownloadProgress:
+    """One progress report for a single file download."""
+
+    user: str
+    filename: str
+    state: DownloadState
+    total_bytes: int = 0
+    bytes_transferred: int = 0
+    speed_bps: float = 0.0
+    place_in_queue: int | None = None
+    local_path: str | None = None
+    error: str | None = None
+
+    @property
+    def is_terminal(self) -> bool:
+        return self.state.is_terminal
+
+    @property
+    def fraction(self) -> float | None:
+        """Completion in ``[0.0, 1.0]``, or ``None`` when the size is unknown."""
+        if self.total_bytes <= 0:
+            return None
+        return min(self.bytes_transferred / self.total_bytes, 1.0)
 
 
 def aggregate_sources(sources: Iterable[Source]) -> list[FileMatch]:

@@ -36,6 +36,10 @@ DEFAULT_SOULSEEK_HOST = "server.slsknet.org"
 DEFAULT_SOULSEEK_PORT = 2416
 DEFAULT_SOULSEEK_LISTEN_PORT = 60000
 DEFAULT_SOULSEEK_OBFUSCATED_PORT = 60001
+DEFAULT_DOWNLOADS_DIR = "downloads"
+DEFAULT_MAX_UPLOAD_MB = 50
+MAX_UPLOAD_MB_LIMIT = 2000
+DEFAULT_DOWNLOAD_RETENTION_MB = 10_240
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,6 +59,11 @@ class Settings:
     max_results: int = DEFAULT_MAX_RESULTS
     search_min_length: int = DEFAULT_SEARCH_MIN_LENGTH
     search_max_length: int = DEFAULT_SEARCH_MAX_LENGTH
+    downloads_dir: str = DEFAULT_DOWNLOADS_DIR
+    max_upload_mb: int = DEFAULT_MAX_UPLOAD_MB
+    download_retention_mb: int = DEFAULT_DOWNLOAD_RETENTION_MB
+    share_downloads: bool = True
+    telegram_api_base_url: str = ""
     allowed_user_ids: frozenset[int] = field(default_factory=frozenset)
     log_level: str = "INFO"
 
@@ -62,6 +71,16 @@ class Settings:
     def is_restricted(self) -> bool:
         """True when the bot only serves an allowlist of users."""
         return bool(self.allowed_user_ids)
+
+    @property
+    def max_upload_bytes(self) -> int:
+        """Largest file the bot will attempt to send through Telegram."""
+        return self.max_upload_mb * 1024 * 1024
+
+    @property
+    def download_retention_bytes(self) -> int:
+        """Disk budget for the downloads directory before old files are pruned."""
+        return self.download_retention_mb * 1024 * 1024
 
     def is_allowed(self, user_id: int) -> bool:
         """Return whether ``user_id`` may use the bot."""
@@ -118,6 +137,23 @@ def load_settings(env_file: str | Path = DEFAULT_ENV_FILE) -> Settings:
             f"SEARCH_MAX_LENGTH ({search_max_length})."
         )
 
+    downloads_dir = os.environ.get("DOWNLOADS_DIR", "").strip() or DEFAULT_DOWNLOADS_DIR
+    max_upload_mb = _parse_int(
+        "MAX_UPLOAD_MB",
+        DEFAULT_MAX_UPLOAD_MB,
+        errors,
+        minimum=1,
+        maximum=MAX_UPLOAD_MB_LIMIT,
+    )
+    download_retention_mb = _parse_int(
+        "DOWNLOAD_RETENTION_MB",
+        DEFAULT_DOWNLOAD_RETENTION_MB,
+        errors,
+        minimum=64,
+    )
+    share_downloads = _parse_bool("SHARE_DOWNLOADS", True, errors)
+    telegram_api_base_url = os.environ.get("TELEGRAM_API_BASE_URL", "").strip()
+
     soulseek_port = _parse_int(
         "SOULSEEK_PORT", DEFAULT_SOULSEEK_PORT, errors, minimum=1, maximum=65535
     )
@@ -157,6 +193,11 @@ def load_settings(env_file: str | Path = DEFAULT_ENV_FILE) -> Settings:
         max_results=max_results,
         search_min_length=search_min_length,
         search_max_length=search_max_length,
+        downloads_dir=downloads_dir,
+        max_upload_mb=max_upload_mb,
+        download_retention_mb=download_retention_mb,
+        share_downloads=share_downloads,
+        telegram_api_base_url=telegram_api_base_url,
         allowed_user_ids=allowed_user_ids,
         log_level=log_level,
     )

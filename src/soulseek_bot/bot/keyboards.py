@@ -107,12 +107,12 @@ def results_keyboard(token: str, page: Page) -> InlineKeyboardMarkup:
 
 
 def detail_keyboard(token: str, index: int, page_index: int) -> InlineKeyboardMarkup:
-    """Keyboard for a single match: download (soon), back and close."""
+    """Keyboard for a single match: download, back and close."""
     return InlineKeyboardMarkup(
         [
             [
                 InlineKeyboardButton(
-                    "⬇️ Download (soon)",
+                    "⬇️ Download",
                     callback_data=encode_callback(ACTION_DOWNLOAD, token, index),
                 )
             ],

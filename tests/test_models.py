@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import pytest
-from tests.fakes import make_source
 
 from soulseek_bot.models import (
+    DownloadProgress,
+    DownloadState,
     SearchSession,
     aggregate_sources,
     new_session_token,
     paginate,
 )
+from tests.fakes import make_source
 
 
 class TestSource:
@@ -188,3 +190,39 @@ class TestPaginate:
     def test_invalid_page_size_is_rejected(self):
         with pytest.raises(ValueError, match="page_size"):
             paginate([], 0, 0)
+
+
+class TestDownloadProgress:
+    def test_terminal_states(self):
+        terminal = (DownloadState.COMPLETE, DownloadState.FAILED, DownloadState.ABORTED)
+        for state in DownloadState:
+            assert state.is_terminal is (state in terminal)
+            progress = DownloadProgress("alice", "/m/x.mp3", state)
+            assert progress.is_terminal is (state in terminal)
+
+    def test_fraction_is_none_when_size_unknown(self):
+        progress = DownloadProgress("alice", "/m/x.mp3", DownloadState.TRANSFERRING)
+
+        assert progress.fraction is None
+
+    def test_fraction_is_clamped(self):
+        progress = DownloadProgress(
+            "alice",
+            "/m/x.mp3",
+            DownloadState.TRANSFERRING,
+            total_bytes=100,
+            bytes_transferred=250,
+        )
+
+        assert progress.fraction == 1.0
+
+    def test_fraction_computes_progress(self):
+        progress = DownloadProgress(
+            "alice",
+            "/m/x.mp3",
+            DownloadState.TRANSFERRING,
+            total_bytes=200,
+            bytes_transferred=50,
+        )
+
+        assert progress.fraction == 0.25

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import html
 
-from soulseek_bot.models import FileMatch, Page, SearchSession
+from soulseek_bot.models import DownloadProgress, DownloadState, FileMatch, Page, SearchSession
 
 _SIZE_UNITS = ("B", "KB", "MB", "GB", "TB")
 
@@ -146,3 +146,69 @@ def format_match_detail(match: FileMatch) -> str:
         lines.append(f"<b>Also on:</b> {shown}")
 
     return "\n".join(lines)
+
+
+def _progress_bar(fraction: float | None, width: int = 12) -> str:
+    """A compact ``▓▓▓▓░░░░`` progress bar; ``"░" * width`` when unknown."""
+    filled = round(width * fraction) if fraction is not None else 0
+    return "▓" * filled + "░" * (width - filled)
+
+
+def format_download_queued(name: str, user: str, size: int) -> str:
+    """Shown the moment the download button is tapped."""
+    return (
+        f"⬇️ <b>Download queued</b>\n"
+        f"📄 {esc(name)} ({human_size(size)})\n"
+        f"👤 <code>{esc(user)}</code>\n\n"
+        f"<i>This message updates automatically.</i>"
+    )
+
+
+def format_download_progress(
+    name: str,
+    progress: DownloadProgress,
+    *,
+    expected_size: int = 0,
+) -> str:
+    """Live status while the file is being fetched from the peer."""
+    total = progress.total_bytes or expected_size
+    head = f"⬇️ <b>Downloading</b> {esc(name)}\n👤 <code>{esc(progress.user)}</code>\n"
+
+    if progress.state is DownloadState.TRANSFERRING:
+        fraction = (
+            progress.fraction
+            if progress.total_bytes
+            else (min(progress.bytes_transferred / expected_size, 1.0) if expected_size else None)
+        )
+        lines = [head, f"{_progress_bar(fraction)} <b>{int((fraction or 0) * 100)}%</b>"]
+        detail = human_size(progress.bytes_transferred)
+        if total:
+            detail += f" / {human_size(total)}"
+        if progress.speed_bps:
+            detail += f" • {human_size(int(progress.speed_bps))}/s"
+        lines.append(detail)
+        return "\n".join(lines)
+
+    # still waiting on the remote user
+    queue = (
+        f"position <b>{progress.place_in_queue}</b>"
+        if progress.place_in_queue
+        else "waiting for a free slot"
+    )
+    return f"{head}\n⏳ Queued at the remote user — {queue}."
+
+
+def format_download_sending(name: str) -> str:
+    """Shown between "file on disk" and "file in Telegram"."""
+    return f"✅ <b>Download complete</b> {esc(name)}\n📤 Sending you the file…"
+
+
+def format_download_complete(name: str) -> str:
+    """Shown after the document has been handed to Telegram."""
+    return f"✅ <b>Done</b> {esc(name)} was sent as a document."
+
+
+def format_download_failed(name: str, reason: str | None = None) -> str:
+    """Shown when the download or the Telegram upload failed."""
+    detail = f"\n<blockquote>{esc(reason)}</blockquote>" if reason else ""
+    return f"❌ <b>Download failed</b> {esc(name)}{detail}\n\nPlease try again in a moment."

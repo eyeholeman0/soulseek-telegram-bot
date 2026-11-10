@@ -1,11 +1,12 @@
 # Soulseek Telegram Bot
 
-A Telegram bot that searches [Soulseek](https://www.slsknet.org) and shows the
-results right in the chat — paginated, with live progress, file details and one
-tap away from a download.
+A Telegram bot that searches [Soulseek](https://www.slsknet.org) and delivers
+the files right in the chat — paginated results with live progress, file
+details, and downloads sent as Telegram documents.
 
-> **Status:** search is implemented and tested. Sending downloaded files to the
-> chat is the next feature (the buttons are already waiting for it).
+> **Status:** search and downloads are implemented and tested. Large files
+> (up to 2 GB, e.g. big FLACs) work through an optional local Telegram Bot
+> API server — see [Big files](#big-files--local-bot-api-server).
 
 ## How it works
 
@@ -16,6 +17,9 @@ tap away from a download.
    inline buttons. Tap a result for a detail card (size, format, bitrate,
    sources, best available peer).
 4. Browse with ◀️ Prev / Next ▶️, close with ✖️, or just type a new query.
+5. Tap ⬇️ Download: the bot fetches the file from the best source (live
+   progress: queue position, percent, speed) and sends it to you as a
+   document.
 
 ## Requirements
 
@@ -66,28 +70,63 @@ startup.
 | `RESULTS_PER_PAGE` | `5` | Results shown per page (1–10) |
 | `MAX_RESULTS` | `200` | Unique results kept per search (10–1000) |
 | `SEARCH_MIN_LENGTH` / `SEARCH_MAX_LENGTH` | `3` / `100` | Query length bounds |
+| `DOWNLOADS_DIR` | `downloads` | Where finished downloads are stored (and shared back) |
+| `MAX_UPLOAD_MB` | `50` | Largest file to send as a document (≤ 2000 with a local Bot API server) |
+| `DOWNLOAD_RETENTION_MB` | `10240` | Disk budget for the downloads folder; oldest files pruned past it |
+| `SHARE_DOWNLOADS` | `true` | Share the downloads folder back with Soulseek (reciprocity) |
+| `TELEGRAM_API_BASE_URL` | *(empty)* | Local Bot API server URL, e.g. `http://telegram-bot-api:8081/bot`. Empty = cloud API |
+| `TELEGRAM_API_ID` / `TELEGRAM_API_HASH` | — | From [my.telegram.org](https://my.telegram.org); used by the local Bot API container |
 | `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL` |
 | `SOULSEEK_HOST` / `SOULSEEK_PORT` | `server.slsknet.org` / `2416` | Soulseek server |
-| `SOULSEEK_LISTEN_PORT` | `60000` | Port peers connect back to for search results |
+| `SOULSEEK_LISTEN_PORT` | `60000` | Port peers connect back to for search results and transfers |
 | `SOULSEEK_OBFUSCATED_PORT` | `60001` | Second (obfuscated) listening port |
 | `SOULSEEK_UPNP` | `false` | Ask the router to forward the listening ports (useful outside Docker) |
 
 ### Listening ports & result delivery
 
-Peers deliver search results **by connecting back to you** on the listening
-ports. If those ports are unreachable (NAT, Docker without port publishing,
-firewall) the bot still works but receives fewer results. For the fullest
-results: forward `SOULSEEK_LISTEN_PORT` and `SOULSEEK_OBFUSCATED_PORT` on your
-router, or keep the `ports:` mapping in `docker-compose.yml` and forward the
-same ports. `SOULSEEK_UPNP=true` can automate this on home networks when
-running outside Docker.
+Peers deliver search results **and file transfers by connecting back to you**
+on the listening ports. If those ports are unreachable (NAT, Docker without
+port publishing, firewall) the bot still works but receives fewer results —
+and **downloads usually fail**, because the uploader cannot open the transfer
+connection. For full function: forward/open `SOULSEEK_LISTEN_PORT` and
+`SOULSEEK_OBFUSCATED_PORT` on your router/firewall, or keep the `ports:`
+mapping in `docker-compose.yml` and forward the same ports.
+`SOULSEEK_UPNP=true` can automate this on home networks when running outside
+Docker.
+
+### Downloads & sharing
+
+Downloads land in `DOWNLOADS_DIR`, which is shared back to the Soulseek
+network by default (`SHARE_DOWNLOADS=true`). Sharing is reciprocity, not a
+protocol requirement, but some users refuse or deprioritize peers who share
+nothing. Other Soulseek users can browse and download whatever is in that
+folder — it is pruned to `DOWNLOAD_RETENTION_MB` (oldest files first), which
+also bounds what others can see. Set `SHARE_DOWNLOADS=false` to stay private.
+
+### Big files — local Bot API server
+
+Telegram's cloud Bot API caps bot uploads at **50 MB** (Telegram Premium does
+not lift this for bots), which is the bot's default (`MAX_UPLOAD_MB=50`).
+To deliver larger files (e.g. 100 MB+ FLACs), run the bundled **local
+Telegram Bot API server** (up to **2000 MB** per file). It is **disabled by
+default** — the `telegram-bot-api` service sits behind the `local-api`
+compose profile:
+
+1. Get `TELEGRAM_API_ID` / `TELEGRAM_API_HASH` from
+   [my.telegram.org](https://my.telegram.org) and put them in `.env`.
+2. Set `TELEGRAM_API_BASE_URL=http://telegram-bot-api:8081/bot` and
+   `MAX_UPLOAD_MB=2000`.
+3. **One-time move:** call `https://api.telegram.org/bot<token>/logOut` once
+   before switching, so the bot receives all updates (see the
+   [tdlib/telegram-bot-api docs](https://github.com/tdlib/telegram-bot-api)).
+4. `docker compose --profile local-api up -d`.
 
 ## Tests
 
-145 tests cover configuration parsing, domain models (aggregation, paging),
-message formatting, keyboard/callback encoding, the search service, every
-handler flow (with fake Telegram/Soulseek doubles) and the Soulseek adapter
-(against real `aioslsk` model objects).
+184 tests cover configuration parsing, domain models (aggregation, paging,
+downloads), message formatting, keyboard/callback encoding, the search
+service, download pruning, every handler flow (with fake Telegram/Soulseek
+doubles) and the Soulseek adapter (against real `aioslsk` model objects).
 
 ```bash
 pytest              # from the venv
@@ -102,12 +141,13 @@ src/soulseek_bot/
 ├── app.py                  # Application factory + entry point (main)
 ├── config.py               # env/.env settings, validated, fail-fast
 ├── exceptions.py           # one exception hierarchy for the project
-├── models.py               # Source, FileMatch, SearchSession, Page
+├── models.py               # Source, FileMatch, SearchSession, Page, DownloadProgress
 ├── soulseek/
 │   ├── client.py           # SoulseekClient protocol (what the bot needs)
 │   └── aioslsk_client.py   # aioslsk adapter + error translation
 ├── services/
 │   ├── search_service.py   # sessions, aggregation, pagination
+│   ├── storage.py          # downloads-folder pruning (disk budget)
 │   └── store.py            # bounded in-memory session store
 └── bot/
     ├── formatting.py       # Telegram HTML messages
@@ -115,7 +155,7 @@ src/soulseek_bot/
     ├── utils.py            # defensive Telegram API helpers
     └── handlers/
         ├── start.py        # /start, /help, unknown commands
-        ├── search.py       # query flow + button callbacks
+        ├── search.py       # query flow + button callbacks + downloads
         └── errors.py       # global error handler
 tests/                      # mirrors the layout above
 ```
@@ -124,8 +164,10 @@ Design notes:
 
 - The bot only depends on the `SoulseekClient` **protocol**, so tests inject a
   fake and a different backend could be swapped in later.
-- Searches run in background tasks (a slow search never blocks other users),
-  and results stream in batches so the status message updates live.
+- Searches and downloads run in background tasks (a slow transfer never blocks
+  other users); both stream progress so the status message updates live.
+- Downloads iterate a progress stream until a terminal state; stopping early
+  (e.g. cancelling the task) aborts the transfer and removes the partial file.
 - Duplicate offers of the same file (same name, size, folder) from different
   users are aggregated into one match with a source count and a ranked
   "best source" (free slot first, then shortest queue).
@@ -134,10 +176,9 @@ Design notes:
 
 ## Roadmap
 
-1. **Downloads** — pick a result, download it and deliver it as a Telegram
-   document (note: Bot API caps uploads at 50 MB without a local Bot API server).
-2. Per-user rate limiting and search history.
-3. Inline-mode search (`@yourbot query`) from any chat.
+1. Per-user rate limiting and search history.
+2. Inline-mode search (`@yourbot query`) from any chat.
+3. Resume interrupted downloads across restarts (aioslsk transfer cache).
 
 ## Notes
 

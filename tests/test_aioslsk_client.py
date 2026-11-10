@@ -8,8 +8,11 @@ so the mapping code is exercised against the real types.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+from types import SimpleNamespace
 
 import pytest
+from aioslsk.events import TransferProgressEvent, TransferRemovedEvent
 from aioslsk.exceptions import (
     AioSlskException,
     AuthenticationError,
@@ -18,8 +21,14 @@ from aioslsk.exceptions import (
 )
 from aioslsk.protocol.primitives import Attribute, AttributeKey, FileData
 from aioslsk.search.model import SearchRequest, SearchResult
+from aioslsk.transfer.state import TransferState
 
-from soulseek_bot.exceptions import SoulseekConnectionError, SoulseekSearchError
+from soulseek_bot.exceptions import (
+    SoulseekConnectionError,
+    SoulseekDownloadError,
+    SoulseekSearchError,
+)
+from soulseek_bot.models import DownloadState
 from soulseek_bot.soulseek.aioslsk_client import AioSlskClient, _to_source
 
 
@@ -70,9 +79,78 @@ class FakeSearchManager:
         self.removed.append(request)
 
 
+class FakeEventBus:
+    """Minimal stand-in for ``aioslsk.events.EventBus`` (strong refs, sync emit)."""
+
+    def __init__(self) -> None:
+        self.listeners: dict[type, list] = {}
+
+    def register(self, event_class: type, listener, priority: int = 100) -> None:
+        self.listeners.setdefault(event_class, []).append(listener)
+
+    def unregister(self, event_class: type, listener) -> None:
+        with contextlib.suppress(ValueError):
+            self.listeners.get(event_class, []).remove(listener)
+
+    def emit(self, event) -> None:
+        for listener in list(self.listeners.get(type(event), [])):
+            listener(event)
+
+
+class FakeTransfer:
+    def __init__(self, username: str = "alice", remote_path: str = "/m/song.mp3") -> None:
+        self.username = username
+        self.remote_path = remote_path
+        self.filesize = 100
+        self.place_in_queue = 3
+        self.local_path: str | None = None
+        self.finalized = False
+
+    def is_finalized(self) -> bool:
+        return self.finalized
+
+
+class FakeTransferManager:
+    def __init__(self) -> None:
+        self.transfer = FakeTransfer()
+        self.downloads: list[tuple[str, str]] = []
+        self.aborted: list[FakeTransfer] = []
+        self.download_error: Exception | None = None
+
+    async def download(self, username: str, filename: str) -> FakeTransfer:
+        if self.download_error is not None:
+            raise self.download_error
+        self.downloads.append((username, filename))
+        return self.transfer
+
+    async def abort(self, transfer: FakeTransfer) -> None:
+        self.aborted.append(transfer)
+
+
+class FakeSharesManager:
+    def __init__(self) -> None:
+        self.directories: list[str] = []
+        self.scan_count = 0
+        self.scan_error: Exception | None = None
+
+    def add_shared_directory(self, path: str, **kwargs) -> None:
+        self.directories.append(path)
+
+    async def scan(self) -> None:
+        if self.scan_error is not None:
+            raise self.scan_error
+        self.scan_count += 1
+
+    def get_stats(self) -> tuple[int, int]:
+        return 1, 2
+
+
 class FakeEngine:
     def __init__(self) -> None:
         self.searches = FakeSearchManager()
+        self.events = FakeEventBus()
+        self.transfers = FakeTransferManager()
+        self.shares = FakeSharesManager()
         self.start_error: Exception | None = None
         self.login_error: Exception | None = None
         self.started = False
@@ -307,3 +385,191 @@ class TestMapping:
         assert source.bitrate is None
         assert source.slots_free == 0
         assert source.queue_length == 9
+
+
+def snapshot(
+    state: TransferState.State,
+    transferred: int = 0,
+    *,
+    speed: float = 0.0,
+    fail_reason: str | None = None,
+    abort_reason: str | None = None,
+) -> SimpleNamespace:
+    return SimpleNamespace(
+        state=state,
+        bytes_transfered=transferred,
+        speed=speed,
+        fail_reason=fail_reason,
+        abort_reason=abort_reason,
+    )
+
+
+class TestDownload:
+    async def test_download_yields_progress_until_complete(self):
+        client, engine = make_client()
+        await client.connect()
+        transfer = engine.transfers.transfer
+
+        async def drive() -> None:
+            await asyncio.sleep(0.01)
+            engine.events.emit(
+                TransferProgressEvent(
+                    updates=[(transfer, None, snapshot(TransferState.DOWNLOADING, 50, speed=2.0))]
+                )
+            )
+            await asyncio.sleep(0.01)
+            transfer.local_path = "/dl/song.mp3"
+            transfer.finalized = True
+            engine.events.emit(
+                TransferProgressEvent(
+                    updates=[(transfer, None, snapshot(TransferState.COMPLETE, 100))]
+                )
+            )
+
+        task = asyncio.create_task(drive())
+        progress = [p async for p in client.download("alice", "/m/song.mp3")]
+        await task
+
+        assert engine.transfers.downloads == [("alice", "/m/song.mp3")]
+        assert [p.state for p in progress] == [
+            DownloadState.QUEUED,
+            DownloadState.TRANSFERRING,
+            DownloadState.COMPLETE,
+        ]
+        transferring = progress[1]
+        assert transferring.bytes_transferred == 50
+        assert transferring.total_bytes == 100
+        assert transferring.speed_bps == 2.0
+        assert transferring.place_in_queue == 3
+        assert progress[-1].local_path == "/dl/song.mp3"
+        assert all(not listeners for listeners in engine.events.listeners.values())
+
+    async def test_download_failure_reason_is_reported(self):
+        client, engine = make_client()
+        await client.connect()
+        transfer = engine.transfers.transfer
+
+        async def drive() -> None:
+            await asyncio.sleep(0.01)
+            transfer.finalized = True
+            engine.events.emit(
+                TransferProgressEvent(
+                    updates=[
+                        (
+                            transfer,
+                            None,
+                            snapshot(TransferState.FAILED, fail_reason="File read error."),
+                        )
+                    ]
+                )
+            )
+
+        task = asyncio.create_task(drive())
+        progress = [p async for p in client.download("alice", "/m/song.mp3")]
+        await task
+
+        assert progress[-1].state is DownloadState.FAILED
+        assert progress[-1].error == "File read error."
+
+    async def test_download_removed_event_finishes_as_aborted(self):
+        client, engine = make_client()
+        await client.connect()
+        transfer = engine.transfers.transfer
+
+        async def drive() -> None:
+            await asyncio.sleep(0.01)
+            engine.events.emit(TransferRemovedEvent(transfer=transfer))
+
+        task = asyncio.create_task(drive())
+        progress = [p async for p in client.download("alice", "/m/song.mp3")]
+        await task
+
+        assert progress[-1].state is DownloadState.ABORTED
+        assert progress[-1].error == "transfer was removed"
+
+    async def test_download_aborts_transfer_when_consumer_stops_early(self):
+        client, engine = make_client()
+        await client.connect()
+
+        generator = client.download("alice", "/m/song.mp3")
+        async for _ in generator:
+            break
+        await generator.aclose()
+        await asyncio.sleep(0.01)  # let the fire-and-forget abort run
+
+        assert engine.transfers.aborted == [engine.transfers.transfer]
+
+    async def test_download_keeps_finished_transfer(self):
+        client, engine = make_client()
+        await client.connect()
+        transfer = engine.transfers.transfer
+
+        async def drive() -> None:
+            await asyncio.sleep(0.01)
+            transfer.finalized = True
+            engine.events.emit(
+                TransferProgressEvent(
+                    updates=[(transfer, None, snapshot(TransferState.COMPLETE, 100))]
+                )
+            )
+
+        task = asyncio.create_task(drive())
+        [p async for p in client.download("alice", "/m/song.mp3")]
+        await task
+        await asyncio.sleep(0.01)
+
+        assert engine.transfers.aborted == []
+
+    async def test_download_start_error_is_translated(self):
+        client, engine = make_client()
+        await client.connect()
+        engine.transfers.download_error = AioSlskException("peer blocked us")
+
+        with pytest.raises(SoulseekDownloadError, match="could not start"):
+            [p async for p in client.download("alice", "/m/song.mp3")]
+
+    async def test_download_connects_lazily(self):
+        client, engine = make_client()
+
+        async def drive() -> None:
+            await asyncio.sleep(0.01)
+            transfer = engine.transfers.transfer
+            transfer.finalized = True
+            engine.events.emit(
+                TransferProgressEvent(
+                    updates=[(transfer, None, snapshot(TransferState.COMPLETE, 100))]
+                )
+            )
+
+        task = asyncio.create_task(drive())
+        progress = [p async for p in client.download("alice", "/m/song.mp3")]
+        await task
+
+        assert engine.started and engine.logged_in
+        assert progress[-1].state is DownloadState.COMPLETE
+
+
+class TestSharing:
+    async def test_share_dir_is_shared_after_login(self):
+        client, engine = make_client(share_dir="/data/downloads")
+
+        await client.connect()
+
+        assert engine.shares.directories == ["/data/downloads"]
+        assert engine.shares.scan_count == 1
+
+    async def test_no_share_dir_means_no_sharing(self):
+        client, engine = make_client()
+
+        await client.connect()
+
+        assert engine.shares.directories == []
+        assert engine.shares.scan_count == 0
+
+    async def test_sharing_failure_does_not_break_connect(self):
+        client, engine = make_client(share_dir="/data/downloads")
+        engine.shares.scan_error = RuntimeError("disk on fire")
+
+        await client.connect()
+
+        assert client.connected

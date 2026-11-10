@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from soulseek_bot.models import Source
+from soulseek_bot.models import DownloadProgress, Source
 
 # ---------------------------------------------------------------------------
 # domain helpers
@@ -36,16 +36,19 @@ def make_sources(*specs: tuple[str, str, int]) -> list[Source]:
 
 
 class FakeSoulseekClient:
-    """A :class:`SoulseekClient` that replays canned result batches."""
+    """A :class:`SoulseekClient` that replays canned result batches and downloads."""
 
     def __init__(
         self,
         batches: list[list[Source]] | None = None,
         error: Exception | None = None,
+        download_progress: list[DownloadProgress] | None = None,
     ) -> None:
         self.batches = batches or []
         self.error = error
+        self.download_progress = download_progress or []
         self.searches: list[tuple[str, float]] = []
+        self.downloads: list[tuple[str, str]] = []
         self.connect_calls = 0
         self.disconnect_calls = 0
         self._connected = False
@@ -68,6 +71,13 @@ class FakeSoulseekClient:
             raise self.error
         for batch in self.batches:
             yield batch
+
+    async def download(self, user: str, filename: str):
+        self.downloads.append((user, filename))
+        if self.error is not None:
+            raise self.error
+        for progress in self.download_progress:
+            yield progress
 
 
 # ---------------------------------------------------------------------------
@@ -92,6 +102,13 @@ class FakeMessage:
 
     async def reply_text(self, text: str, **kwargs: Any) -> FakeMessage:
         message = FakeMessage(text=text, chat_id=self.chat_id)
+        self.replies.append(message)
+        return message
+
+    async def reply_document(self, document: Any = None, **kwargs: Any) -> FakeMessage:
+        message = FakeMessage(text="[document]", chat_id=self.chat_id)
+        message.document = document
+        message.document_kwargs = kwargs
         self.replies.append(message)
         return message
 

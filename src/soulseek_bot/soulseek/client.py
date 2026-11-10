@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from typing import Protocol, runtime_checkable
 
-from soulseek_bot.models import Source
+from soulseek_bot.models import DownloadProgress, Source
 
 
 @runtime_checkable
@@ -43,5 +43,22 @@ class SoulseekClient(Protocol):
         Raises:
             SoulseekConnectionError: if the connection is lost mid-search.
             SoulseekSearchError: if the search cannot be started.
+        """
+        ...
+
+    def download(self, user: str, filename: str) -> AsyncIterator[DownloadProgress]:
+        """Download one file from ``user``, yielding progress until it is done.
+
+        ``filename`` is the full remote path exactly as the peer advertised it
+        (i.e. :attr:`Source.filename`). The first progress report arrives
+        immediately; the last one is always terminal (:attr:`DownloadProgress.
+        is_terminal`) and ``COMPLETE`` reports carry ``local_path``.
+
+        Breaking out of the iteration (or cancelling the consuming task)
+        aborts the transfer and removes any partial file.
+
+        Raises:
+            SoulseekConnectionError: if the connection is lost mid-download.
+            SoulseekDownloadError: if the download cannot be started.
         """
         ...

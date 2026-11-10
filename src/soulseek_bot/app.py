@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import sys
+from pathlib import Path
 
 from telegram.constants import UpdateType
 from telegram.ext import (
@@ -43,13 +44,16 @@ def build_application(settings: Settings, client: SoulseekClient) -> Application
     )
     search_handlers = SearchHandlers(settings, service, client)
 
-    app = (
+    builder = (
         Application.builder()
         .token(settings.telegram_bot_token)
         .post_init(_post_init(client))
         .post_shutdown(_post_shutdown(client))
-        .build()
     )
+    if settings.telegram_api_base_url:
+        # Local Bot API server: lifts the upload limit to 2000 MB.
+        builder.base_url(settings.telegram_api_base_url)
+    app = builder.build()
 
     app.add_handler(CommandHandler("start", cmd_start))
     app.add_handler(CommandHandler("help", cmd_help))
@@ -116,6 +120,9 @@ def main() -> None:
     configure_logging(settings.log_level)
     logger.info("Log level: %s", settings.log_level)
 
+    Path(settings.downloads_dir).mkdir(parents=True, exist_ok=True)
+    logger.info("Downloads directory: %s", settings.downloads_dir)
+
     client = AioSlskClient(
         username=settings.soulseek_username,
         password=settings.soulseek_password,
@@ -124,6 +131,8 @@ def main() -> None:
         listen_port=settings.soulseek_listen_port,
         obfuscated_port=settings.soulseek_obfuscated_port,
         upnp=settings.soulseek_upnp,
+        download_dir=settings.downloads_dir,
+        share_dir=settings.downloads_dir if settings.share_downloads else None,
     )
     app = build_application(settings, client)
 

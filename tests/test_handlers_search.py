@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+from soulseek_bot.bot.handlers.search import SearchHandlers
+from soulseek_bot.bot.keyboards import decode_callback
+from soulseek_bot.config import Settings
+from soulseek_bot.exceptions import SoulseekConnectionError
+from soulseek_bot.models import DownloadProgress, DownloadState
 from tests.fakes import (
     FakeContext,
     FakeSoulseekClient,
@@ -9,11 +14,6 @@ from tests.fakes import (
     make_source,
     make_text_update,
 )
-
-from soulseek_bot.bot.handlers.search import SearchHandlers
-from soulseek_bot.bot.keyboards import decode_callback
-from soulseek_bot.config import Settings
-from soulseek_bot.exceptions import SoulseekConnectionError
 
 
 def unique_sources(count: int) -> list:
@@ -38,6 +38,15 @@ def session_token_from(markup) -> str:
     first_button = markup.inline_keyboard[0][0]
     _, token, _ = decode_callback(first_button.callback_data)
     return token
+
+
+async def searched(handlers, fake_client: FakeSoulseekClient, context, count=5):
+    """Run a full search and return ``(status_message, session_token)``."""
+    fake_client.batches = [unique_sources(count)]
+    message = await start_search(handlers, fake_client, context)
+    status = message.replies[-1]
+    markup = status.edits[-1][1]["reply_markup"]
+    return status, session_token_from(markup)
 
 
 class TestTextQueries:
@@ -127,15 +136,8 @@ class TestTextQueries:
 
 
 class TestCallbacks:
-    async def _searched(self, handlers, fake_client, context, count=5):
-        fake_client.batches = [unique_sources(count)]
-        message = await start_search(handlers, fake_client, context)
-        status = message.replies[-1]
-        markup = status.edits[-1][1]["reply_markup"]
-        return status, session_token_from(markup)
-
     async def test_page_button_shows_requested_page(self, handlers, fake_client, context):
-        _, token = await self._searched(handlers, fake_client, context)
+        _, token = await searched(handlers, fake_client, context)
 
         update, query = make_callback_update(f"sp:{token}:1")
         await handlers.on_callback(update, context)
@@ -145,7 +147,7 @@ class TestCallbacks:
         assert query.answers  # spinner dismissed
 
     async def test_select_button_shows_detail_card(self, handlers, fake_client, context):
-        _, token = await self._searched(handlers, fake_client, context)
+        _, token = await searched(handlers, fake_client, context)
 
         update, query = make_callback_update(f"sr:{token}:0")
         await handlers.on_callback(update, context)
@@ -156,26 +158,15 @@ class TestCallbacks:
         assert "user" in text
 
     async def test_back_button_returns_to_results(self, handlers, fake_client, context):
-        _, token = await self._searched(handlers, fake_client, context)
+        _, token = await searched(handlers, fake_client, context)
 
         update, query = make_callback_update(f"sb:{token}:0")
         await handlers.on_callback(update, context)
 
         assert "Results" in query.edits[-1][0]
 
-    async def test_download_button_says_coming_soon(self, handlers, fake_client, context):
-        _, token = await self._searched(handlers, fake_client, context)
-
-        update, query = make_callback_update(f"sd:{token}:0")
-        await handlers.on_callback(update, context)
-
-        text, kwargs = query.answers[-1]
-        assert "coming" in text.lower()
-        assert kwargs.get("show_alert") is True
-        assert query.edits == []
-
     async def test_close_button_strips_the_conversation(self, handlers, fake_client, context):
-        _, token = await self._searched(handlers, fake_client, context)
+        _, token = await searched(handlers, fake_client, context)
 
         update, query = make_callback_update(f"sx:{token}")
         await handlers.on_callback(update, context)
@@ -183,7 +174,7 @@ class TestCallbacks:
         assert "Search closed" in query.edits[-1][0]
 
     async def test_new_search_button_prompts_for_query(self, handlers, fake_client, context):
-        _, token = await self._searched(handlers, fake_client, context)
+        _, token = await searched(handlers, fake_client, context)
 
         update, query = make_callback_update(f"sn:{token}")
         await handlers.on_callback(update, context)
@@ -201,7 +192,7 @@ class TestCallbacks:
         assert query.edits == []
 
     async def test_out_of_range_result_gets_an_alert(self, handlers, fake_client, context):
-        _, token = await self._searched(handlers, fake_client, context, count=2)
+        _, token = await searched(handlers, fake_client, context, count=2)
 
         update, query = make_callback_update(f"sr:{token}:99")
         await handlers.on_callback(update, context)
@@ -242,3 +233,139 @@ class TestCallbacks:
 
         text, _ = query.answers[-1]
         assert "private" in text
+
+
+class TestDownloads:
+    """The download button: fetch from the peer, deliver as a document."""
+
+    async def test_download_sends_document_and_completes(
+        self, service, fake_client, context, tmp_path
+    ):
+        settings = Settings(
+            telegram_bot_token="1:x",
+            soulseek_username="u",
+            soulseek_password="p",
+            search_timeout=0.5,
+            results_per_page=2,
+            max_results=10,
+            downloads_dir=str(tmp_path / "downloads"),
+        )
+        handlers = SearchHandlers(settings, service, fake_client)
+        _, token = await searched(handlers, fake_client, context)
+        payload = tmp_path / "song0.mp3"
+        payload.write_bytes(b"music-bytes")
+        fake_client.download_progress = [
+            DownloadProgress(
+                "user0",
+                "/f0/song0.mp3",
+                DownloadState.TRANSFERRING,
+                total_bytes=11,
+                bytes_transferred=5,
+                speed_bps=10.0,
+            ),
+            DownloadProgress(
+                "user0",
+                "/f0/song0.mp3",
+                DownloadState.COMPLETE,
+                total_bytes=11,
+                bytes_transferred=11,
+                local_path=str(payload),
+            ),
+        ]
+
+        update, query = make_callback_update(f"sd:{token}:0")
+        await handlers.on_callback(update, context)
+        await context.application.run_pending()
+
+        assert fake_client.downloads == [("user0", "/f0/song0.mp3")]
+        text, _kwargs = query.answers[-1]
+        assert "Download started" in text
+
+        status = query.message.replies[-1]
+        assert "Download queued" in status.text
+        assert "Download complete" in status.edits[0][0]
+        assert "Done" in status.last_edit_text
+
+        document_reply = status.replies[-1]
+        assert document_reply.document.filename == "song0.mp3"
+        assert "song0.mp3" in document_reply.document_kwargs["caption"]
+
+    async def test_oversized_download_is_refused(self, service, fake_client, context):
+        settings = Settings(
+            telegram_bot_token="1:x",
+            soulseek_username="u",
+            soulseek_password="p",
+            search_timeout=0.5,
+            results_per_page=2,
+            max_results=10,
+            max_upload_mb=0,  # every file is over the limit
+        )
+        handlers = SearchHandlers(settings, service, fake_client)
+        _, token = await searched(handlers, fake_client, context)
+
+        update, query = make_callback_update(f"sd:{token}:0")
+        await handlers.on_callback(update, context)
+
+        text, kwargs = query.answers[-1]
+        assert "over the" in text
+        assert kwargs.get("show_alert") is True
+        assert fake_client.downloads == []
+
+    async def test_duplicate_download_is_refused(self, handlers, fake_client, context):
+        _, token = await searched(handlers, fake_client, context)
+        fake_client.download_progress = [
+            DownloadProgress("user0", "/f0/song0.mp3", DownloadState.QUEUED),
+        ]
+
+        update, _query = make_callback_update(f"sd:{token}:0")
+        await handlers.on_callback(update, context)
+        update2, query2 = make_callback_update(f"sd:{token}:0")
+        await handlers.on_callback(update2, context)
+
+        text, kwargs = query2.answers[-1]
+        assert "already" in text.lower()
+        assert kwargs.get("show_alert") is True
+        await context.application.run_pending()
+
+    async def test_failed_download_shows_reason(self, handlers, fake_client, context):
+        _, token = await searched(handlers, fake_client, context)
+        fake_client.download_progress = [
+            DownloadProgress(
+                "user0", "/f0/song0.mp3", DownloadState.FAILED, error="File not shared."
+            ),
+        ]
+
+        update, query = make_callback_update(f"sd:{token}:0")
+        await handlers.on_callback(update, context)
+        await context.application.run_pending()
+
+        status = query.message.replies[-1]
+        assert "Download failed" in status.last_edit_text
+        assert "File not shared." in status.last_edit_text
+        assert status.replies == []  # nothing was sent
+
+    async def test_aborted_download_says_cancelled(self, handlers, fake_client, context):
+        _, token = await searched(handlers, fake_client, context)
+        fake_client.download_progress = [
+            DownloadProgress("user0", "/f0/song0.mp3", DownloadState.ABORTED),
+        ]
+
+        update, query = make_callback_update(f"sd:{token}:0")
+        await handlers.on_callback(update, context)
+        await context.application.run_pending()
+
+        status = query.message.replies[-1]
+        assert "Download failed" in status.last_edit_text
+        assert "cancelled" in status.last_edit_text
+
+    async def test_download_error_is_reported(self, handlers, fake_client, context):
+        _, token = await searched(handlers, fake_client, context)
+        fake_client.error = SoulseekConnectionError("the peer vanished")
+
+        update, query = make_callback_update(f"sd:{token}:0")
+        await handlers.on_callback(update, context)
+        await context.application.run_pending()
+
+        status = query.message.replies[-1]
+        assert "Download failed" in status.last_edit_text
+        assert "the peer vanished" in status.last_edit_text

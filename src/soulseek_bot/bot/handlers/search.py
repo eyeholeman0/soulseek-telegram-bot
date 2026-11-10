@@ -21,11 +21,18 @@ from telegram import Update
 from telegram.ext import ContextTypes
 
 from soulseek_bot.bot.formatting import (
+    esc,
+    format_download_complete,
+    format_download_failed,
+    format_download_progress,
+    format_download_queued,
+    format_download_sending,
     format_match_detail,
     format_no_results,
     format_results_page,
     format_search_failed,
     format_searching,
+    human_size,
 )
 from soulseek_bot.bot.keyboards import (
     ACTION_BACK,
@@ -41,10 +48,17 @@ from soulseek_bot.bot.keyboards import (
     results_keyboard,
     retry_keyboard,
 )
-from soulseek_bot.bot.utils import safe_answer_callback, safe_edit_message, safe_reply
+from soulseek_bot.bot.utils import (
+    safe_answer_callback,
+    safe_edit_message,
+    safe_reply,
+    safe_send_document,
+)
 from soulseek_bot.config import Settings
 from soulseek_bot.exceptions import SearchNotFoundError, SoulseekError
+from soulseek_bot.models import DownloadProgress, DownloadState
 from soulseek_bot.services.search_service import SearchService
+from soulseek_bot.services.storage import prune_downloads
 from soulseek_bot.soulseek.client import SoulseekClient
 
 logger = logging.getLogger(__name__)
@@ -67,6 +81,8 @@ class SearchHandlers:
         self._settings = settings
         self._service = service
         self._client = client
+        self._active_downloads: set[tuple[int, str, str]] = set()
+        """In-flight downloads keyed by ``(owner_id, remote user, filename)``."""
 
     # ------------------------------------------------------------------
     # entry point: any text message is a search query
@@ -176,6 +192,7 @@ class SearchHandlers:
         if update.effective_user is None or not self._settings.is_allowed(update.effective_user.id):
             await safe_answer_callback(query, "This bot is private.", show_alert=True)
             return
+        owner_id = update.effective_user.id
 
         try:
             if action == ACTION_SELECT:
@@ -185,11 +202,7 @@ class SearchHandlers:
             elif action == ACTION_INFO:
                 await self._show_page_info(query, token, args)
             elif action == ACTION_DOWNLOAD:
-                await safe_answer_callback(
-                    query,
-                    "🚧 Downloads are coming in the next update!",
-                    show_alert=True,
-                )
+                await self._start_download(query, token, args, context, owner_id)
             elif action == ACTION_NEW_SEARCH:
                 await self._prompt_new_search(query)
             elif action == ACTION_CLOSE:
@@ -228,6 +241,120 @@ class SearchHandlers:
     async def _show_page_info(self, query, token: str, args: tuple[int, ...]) -> None:
         _, page = self._service.get_page(token, args[0] if args else 0)
         await safe_answer_callback(query, f"Page {page.page_index + 1} of {page.total_pages}")
+
+    # ------------------------------------------------------------------
+    # downloads
+    # ------------------------------------------------------------------
+
+    async def _start_download(
+        self,
+        query,
+        token: str,
+        args: tuple[int, ...],
+        context: ContextTypes.DEFAULT_TYPE,
+        owner_id: int,
+    ) -> None:
+        """Validate the tap and kick off the download in the background."""
+        if not args:
+            raise SearchNotFoundError("missing result index")
+        _, match = self._service.get_match(token, args[0])
+        source = match.best_source
+
+        if match.size > self._settings.max_upload_bytes:
+            # Alerts are plain text — no HTML formatter here.
+            await safe_answer_callback(
+                query,
+                f"{match.name} is {human_size(match.size)} — over the "
+                f"{human_size(self._settings.max_upload_bytes)} send limit.",
+                show_alert=True,
+            )
+            return
+
+        key = (owner_id, source.user, source.filename)
+        if key in self._active_downloads:
+            await safe_answer_callback(
+                query, "This file is already being downloaded.", show_alert=True
+            )
+            return
+
+        message = query.message
+        status = None
+        if message is not None:
+            status = await safe_reply(
+                message, format_download_queued(match.name, source.user, match.size)
+            )
+        await safe_answer_callback(query, "⬇️ Download started")
+
+        self._active_downloads.add(key)
+        context.application.create_task(
+            self._run_download(match, source, status, key),
+            name=f"download:{token}:{args[0]}",
+        )
+
+    async def _run_download(self, match, source, status_message, key) -> None:
+        """Follow the Soulseek transfer, then hand the file to Telegram."""
+        name = match.name
+
+        async def update_status(text: str) -> None:
+            if status_message is not None:
+                await safe_edit_message(status_message, text)
+
+        last_edit = time.monotonic()
+        final: DownloadProgress | None = None
+        try:
+            async for progress in self._client.download(source.user, source.filename):
+                final = progress
+                if progress.is_terminal:
+                    break
+                now = time.monotonic()
+                if now - last_edit >= _STATUS_EDIT_INTERVAL:
+                    last_edit = now
+                    await update_status(
+                        format_download_progress(name, progress, expected_size=match.size)
+                    )
+        except SoulseekError as exc:
+            logger.warning("Download %r failed: %s", name, exc)
+            await update_status(format_download_failed(name, str(exc)))
+            return
+        except Exception:
+            logger.exception("Download %r crashed", name)
+            await update_status(format_download_failed(name))
+            return
+        finally:
+            self._active_downloads.discard(key)
+
+        if final is not None and final.state is DownloadState.COMPLETE and final.local_path:
+            await self._deliver_file(match, final, status_message, update_status)
+            return
+
+        reason = final.error if final else None
+        if final is not None and final.state is DownloadState.ABORTED:
+            reason = reason or "the download was cancelled"
+        await update_status(format_download_failed(name, reason))
+
+    async def _deliver_file(
+        self, match, final: DownloadProgress, status_message, update_status
+    ) -> None:
+        """Send the finished file as a Telegram document and tidy up."""
+        name = match.name
+        await update_status(format_download_sending(name))
+
+        sent = None
+        if status_message is not None:
+            sent = await safe_send_document(
+                status_message,
+                final.local_path,
+                filename=match.name,
+                caption=f"⬇️ <b>{esc(name)}</b> • {human_size(match.size)}",
+            )
+
+        if sent is None:
+            await update_status(format_download_failed(name, "Telegram refused the file upload"))
+            return
+
+        await update_status(format_download_complete(name))
+        # Free disk budget; deleted files also leave the Soulseek share.
+        prune_downloads(self._settings.downloads_dir, self._settings.download_retention_bytes)
 
     async def _prompt_new_search(self, query) -> None:
         await safe_edit_message(

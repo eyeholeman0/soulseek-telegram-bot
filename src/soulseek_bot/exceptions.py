@@ -31,5 +31,9 @@ class SoulseekSearchError(SoulseekError):
     """Raised when a Soulseek search fails to start or aborts early."""
 
 
+class SoulseekDownloadError(SoulseekError):
+    """Raised when a Soulseek download cannot be started or aborts early."""
+
+
 class SearchNotFoundError(SoulseekBotError):
     """Raised when a search session token is unknown or has expired."""
