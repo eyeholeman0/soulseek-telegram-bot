@@ -26,4 +26,5 @@ Thumbs.db
 
 # Runtime artefacts
 downloads/
+data/
 *.log

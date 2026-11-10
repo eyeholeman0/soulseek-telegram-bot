@@ -14,6 +14,9 @@ def _set_required(monkeypatch) -> None:
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123456:abc-DEF")
     monkeypatch.setenv("SOULSEEK_USERNAME", "tester")
     monkeypatch.setenv("SOULSEEK_PASSWORD", "hunter2")
+    monkeypatch.setenv("TELEGRAM_ADMIN_ID", "999001")
+    monkeypatch.delenv("TELEGRAM_ALLOWED_USER_IDS", raising=False)
+    monkeypatch.delenv("ACCESS_FILE", raising=False)
 
 
 def test_loads_valid_settings(monkeypatch):
@@ -45,6 +48,7 @@ def test_defaults_apply_when_optional_values_absent(monkeypatch):
 
 
 def test_missing_required_values_are_all_reported(monkeypatch):
+    monkeypatch.setenv("TELEGRAM_ADMIN_ID", "999001")
     monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
     monkeypatch.delenv("SOULSEEK_USERNAME", raising=False)
     monkeypatch.delenv("SOULSEEK_PASSWORD", raising=False)
@@ -121,9 +125,7 @@ def test_allowlist_parses_comma_separated_ids(monkeypatch):
     settings = load_settings(env_file=NO_ENV)
 
     assert settings.allowed_user_ids == frozenset({123, 456, 789})
-    assert settings.is_restricted
-    assert settings.is_allowed(123)
-    assert not settings.is_allowed(999)
+    assert settings.admin_user_id == 999001
 
 
 def test_allowlist_rejects_non_numeric_entries(monkeypatch):
@@ -134,14 +136,61 @@ def test_allowlist_rejects_non_numeric_entries(monkeypatch):
         load_settings(env_file=NO_ENV)
 
 
-def test_empty_allowlist_allows_everyone(monkeypatch):
+def test_single_allowlist_entry_becomes_the_admin(monkeypatch):
+    """The common deployment: one allowed id in .env is the bot admin."""
     _set_required(monkeypatch)
-    monkeypatch.setenv("TELEGRAM_ALLOWED_USER_IDS", "")
+    monkeypatch.delenv("TELEGRAM_ADMIN_ID", raising=False)
+    monkeypatch.setenv("TELEGRAM_ALLOWED_USER_IDS", "424242")
 
     settings = load_settings(env_file=NO_ENV)
 
-    assert not settings.is_restricted
-    assert settings.is_allowed(123456789)
+    assert settings.admin_user_id == 424242
+    assert settings.allowed_user_ids == frozenset({424242})
+
+
+def test_explicit_admin_wins_over_allowlist(monkeypatch):
+    _set_required(monkeypatch)
+    monkeypatch.setenv("TELEGRAM_ADMIN_ID", "555")
+    monkeypatch.setenv("TELEGRAM_ALLOWED_USER_IDS", "1,2")
+
+    settings = load_settings(env_file=NO_ENV)
+
+    assert settings.admin_user_id == 555
+
+
+def test_admin_is_required_with_ambiguous_allowlist(monkeypatch):
+    _set_required(monkeypatch)
+    monkeypatch.delenv("TELEGRAM_ADMIN_ID", raising=False)
+    monkeypatch.setenv("TELEGRAM_ALLOWED_USER_IDS", "1,2")
+
+    with pytest.raises(ConfigurationError, match="TELEGRAM_ADMIN_ID is required"):
+        load_settings(env_file=NO_ENV)
+
+
+def test_admin_is_required_with_empty_allowlist(monkeypatch):
+    _set_required(monkeypatch)
+    monkeypatch.delenv("TELEGRAM_ADMIN_ID", raising=False)
+
+    with pytest.raises(ConfigurationError, match="TELEGRAM_ADMIN_ID is required"):
+        load_settings(env_file=NO_ENV)
+
+
+def test_admin_must_be_numeric(monkeypatch):
+    _set_required(monkeypatch)
+    monkeypatch.setenv("TELEGRAM_ADMIN_ID", "boss")
+
+    with pytest.raises(ConfigurationError, match="TELEGRAM_ADMIN_ID must be a numeric"):
+        load_settings(env_file=NO_ENV)
+
+
+def test_access_file_defaults_and_overrides(monkeypatch):
+    _set_required(monkeypatch)
+    settings = load_settings(env_file=NO_ENV)
+    assert settings.access_file == "data/access.json"
+
+    monkeypatch.setenv("ACCESS_FILE", "/data/state/access.json")
+    settings = load_settings(env_file=NO_ENV)
+    assert settings.access_file == "/data/state/access.json"
 
 
 @pytest.mark.parametrize(
@@ -180,6 +229,7 @@ def test_settings_are_immutable():
         telegram_bot_token="1:x",
         soulseek_username="u",
         soulseek_password="p",
+        admin_user_id=1,
     )
     with pytest.raises(AttributeError):
         settings.search_timeout = 99.0  # type: ignore[misc]

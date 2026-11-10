@@ -13,9 +13,10 @@ details, and downloads sent as Telegram documents.
 1. Send the bot any query — `daft punk discovery flac` — as a normal message.
 2. The bot posts a status message and searches Soulseek while it updates the
    message live ("… 37 unique file(s) so far").
-3. When the search window closes you get a numbered, paginated result list with
-   inline buttons. Tap a result for a detail card (size, format, bitrate,
-   sources, best available peer).
+3. When the search window closes — or as soon as `MAX_RESULTS` unique files
+   are found, whichever comes first — you get a numbered, paginated result
+   list with inline buttons. Tap a result for a detail card (size, format,
+   bitrate, sources, best available peer).
 4. Browse with ◀️ Prev / Next ▶️, close with ✖️, or just type a new query.
 5. Tap ⬇️ Download: the bot fetches the file from the best source (live
    progress: queue position, percent, speed) and sends it to you as a
@@ -54,6 +55,22 @@ docker build --target test -t soulseek-bot-test .
 docker run --rm soulseek-bot-test
 ```
 
+## Deploying to a server
+
+`scripts/deploy.sh` ships the **committed** tree to a server over SSH and
+replaces the deployed copy in place — the server needs no git checkout and no
+git credentials (the old copy is wiped except for its `.env`):
+
+```bash
+scripts/deploy.sh                        # → personal-vps:/opt/soulseek-telegram-bot
+scripts/deploy.sh my-host /srv/the-bot   # other host/directory
+```
+
+It runs `git archive HEAD` locally, copies the payload over `scp`, unpacks it
+over the old tree on the server, then `docker compose up -d --build`. On the
+first deploy, put a filled-in `.env` in the target directory beforehand —
+later deploys preserve it.
+
 ## Configuration
 
 Everything is read from the environment (or a `.env` file next to the
@@ -65,10 +82,12 @@ startup.
 | `TELEGRAM_BOT_TOKEN` | *required* | Token from @BotFather |
 | `SOULSEEK_USERNAME` | *required* | Soulseek account name |
 | `SOULSEEK_PASSWORD` | *required* | Soulseek account password |
-| `TELEGRAM_ALLOWED_USER_IDS` | *(empty)* | Comma-separated Telegram user IDs allowed to use the bot. Empty = everyone |
+| `TELEGRAM_ALLOWED_USER_IDS` | *(empty)* | Comma-separated Telegram user IDs allowed to use the bot. Seeds the allowlist on first start (see [Access control](#access-control--admin)) |
+| `TELEGRAM_ADMIN_ID` | *(unset)* | Telegram user ID of the bot admin. When unset, the single `TELEGRAM_ALLOWED_USER_IDS` entry becomes the admin |
+| `ACCESS_FILE` | `data/access.json` | Where the runtime-managed allowlist is persisted |
 | `SEARCH_TIMEOUT` | `25` | Seconds to collect results before showing them (1–300) |
 | `RESULTS_PER_PAGE` | `5` | Results shown per page (1–10) |
-| `MAX_RESULTS` | `200` | Unique results kept per search (10–1000) |
+| `MAX_RESULTS` | `200` | Unique results kept per search (10–1000); the search stops early once reached |
 | `SEARCH_MIN_LENGTH` / `SEARCH_MAX_LENGTH` | `3` / `100` | Query length bounds |
 | `DOWNLOADS_DIR` | `downloads` | Where finished downloads are stored (and shared back) |
 | `MAX_UPLOAD_MB` | `50` | Largest file to send as a document (≤ 2000 with a local Bot API server) |
@@ -81,6 +100,27 @@ startup.
 | `SOULSEEK_LISTEN_PORT` | `60000` | Port peers connect back to for search results and transfers |
 | `SOULSEEK_OBFUSCATED_PORT` | `60001` | Second (obfuscated) listening port |
 | `SOULSEEK_UPNP` | `false` | Ask the router to forward the listening ports (useful outside Docker) |
+
+### Access control & admin
+
+The bot is private: only allowlisted Telegram users can use it. The allowlist
+is seeded from `TELEGRAM_ALLOWED_USER_IDS` on first start and afterwards
+managed at runtime by the **bot admin** (persisted to `ACCESS_FILE`, so
+changes survive restarts). The admin is `TELEGRAM_ADMIN_ID` — or, when that
+is unset, the single ID in `TELEGRAM_ALLOWED_USER_IDS` (the common setup: one
+allowed id in `.env` that runs the bot).
+
+Admin commands (in a chat with the bot):
+
+| Command | Effect |
+| --- | --- |
+| `/admin` | Panel: admin, allowlist, usage |
+| `/admin list` | Show the allowlist |
+| `/admin allow <id\|@username>` | Grant access |
+| `/admin disallow <id\|@username>` | Revoke access (the admin cannot be removed) |
+
+Numeric user IDs always work (get one from [@userinfobot](https://t.me/userinfobot));
+`@username` is resolved when Telegram can resolve it.
 
 ### Listening ports & result delivery
 
@@ -123,10 +163,11 @@ compose profile:
 
 ## Tests
 
-184 tests cover configuration parsing, domain models (aggregation, paging,
+222 tests cover configuration parsing, domain models (aggregation, paging,
 downloads), message formatting, keyboard/callback encoding, the search
-service, download pruning, every handler flow (with fake Telegram/Soulseek
-doubles) and the Soulseek adapter (against real `aioslsk` model objects).
+service, access control, download pruning, every handler flow (with fake
+Telegram/Soulseek doubles) and the Soulseek adapter (against real `aioslsk`
+model objects).
 
 ```bash
 pytest              # from the venv
@@ -146,6 +187,7 @@ src/soulseek_bot/
 │   ├── client.py           # SoulseekClient protocol (what the bot needs)
 │   └── aioslsk_client.py   # aioslsk adapter + error translation
 ├── services/
+│   ├── access.py           # allowlist + admin, persisted to ACCESS_FILE
 │   ├── search_service.py   # sessions, aggregation, pagination
 │   ├── storage.py          # downloads-folder pruning (disk budget)
 │   └── store.py            # bounded in-memory session store
@@ -154,7 +196,8 @@ src/soulseek_bot/
     ├── keyboards.py        # inline keyboards + callback codec
     ├── utils.py            # defensive Telegram API helpers
     └── handlers/
-        ├── start.py        # /start, /help, unknown commands
+        ├── start.py        # /start, /help, unknown commands (gated)
+        ├── admin.py        # /admin subcommand table (allowlist, …)
         ├── search.py       # query flow + button callbacks + downloads
         └── errors.py       # global error handler
 tests/                      # mirrors the layout above
@@ -179,6 +222,7 @@ Design notes:
 1. Per-user rate limiting and search history.
 2. Inline-mode search (`@yourbot query`) from any chat.
 3. Resume interrupted downloads across restarts (aioslsk transfer cache).
+4. Admin statistics (searches, downloads, activity) behind `/admin`.
 
 ## Notes
 

@@ -77,11 +77,18 @@ class FileMatch:
 
     @property
     def bitrate(self) -> int | None:
-        return self.best_source.bitrate
+        """Bitrate advertised by any source (best source first), or ``None``.
+
+        Peers send wildly different metadata for the same file — one client
+        reports the bitrate while another sends no attributes at all — so the
+        value is looked up across all sources, not just the best one.
+        """
+        return next((s.bitrate for s in self.sources if s.bitrate), None)
 
     @property
     def duration(self) -> int | None:
-        return self.best_source.duration
+        """Play duration advertised by any source (best source first)."""
+        return next((s.duration for s in self.sources if s.duration is not None), None)
 
 
 def _source_rank(source: Source) -> tuple[int, int, int]:
@@ -188,6 +195,15 @@ class SearchSession:
     @property
     def is_empty(self) -> bool:
         return not self.matches
+
+    @property
+    def is_full(self) -> bool:
+        """True once the ``max_results`` unique-file cap has been reached.
+
+        Search consumers check this to stop collecting early instead of
+        waiting for the search timeout.
+        """
+        return len(self.matches) >= self.max_results
 
 
 @dataclass(frozen=True, slots=True)

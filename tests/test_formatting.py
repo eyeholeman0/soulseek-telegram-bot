@@ -11,6 +11,7 @@ from soulseek_bot.bot.formatting import (
     format_download_progress,
     format_download_queued,
     format_match_detail,
+    format_match_summary,
     format_no_results,
     format_results_page,
     format_searching,
@@ -121,6 +122,25 @@ class TestMessages:
         assert "<b>3</b> unique file(s)" in text
         assert "showing <b>3–3</b>" in text
         assert "<b>3.</b> third song.mp3" in text
+
+    def test_match_summary_includes_bitrate_when_known(self):
+        sources = [
+            make_source(user="alice", filename="/m/song.mp3", size=1024, slots_free=1),
+            make_source(user="bob", filename="/m/song.mp3", size=1024, bitrate=320),
+        ]
+        match = aggregate_sources(sources)[0]
+
+        text = format_match_summary(1, match)
+
+        assert "320 kbps" in text
+        assert "2 users" in text
+
+    def test_match_summary_omits_unknown_bitrate(self):
+        match = aggregate_sources([make_source(size=1024)])[0]
+
+        text = format_match_summary(1, match)
+
+        assert "kbps" not in text
 
     def test_match_detail_shows_format_and_sources(self):
         sources = [

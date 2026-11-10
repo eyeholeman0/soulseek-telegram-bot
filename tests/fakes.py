@@ -48,6 +48,8 @@ class FakeSoulseekClient:
         self.error = error
         self.download_progress = download_progress or []
         self.searches: list[tuple[str, float]] = []
+        self.yielded: list[list[Source]] = []
+        """Batches actually handed to the consumer (early exit yields fewer)."""
         self.downloads: list[tuple[str, str]] = []
         self.connect_calls = 0
         self.disconnect_calls = 0
@@ -70,6 +72,7 @@ class FakeSoulseekClient:
         if self.error is not None:
             raise self.error
         for batch in self.batches:
+            self.yielded.append(batch)
             yield batch
 
     async def download(self, user: str, filename: str):
@@ -178,6 +181,19 @@ class FakeContext:
     def __init__(self) -> None:
         self.application = FakeApplication()
         self.bot: Any = None
+
+
+class FakeBot:
+    """Minimal stand-in for ``telegram.Bot``: resolves @usernames via a table."""
+
+    def __init__(self, chats: dict[str, int] | None = None) -> None:
+        self.chats = chats or {}
+
+    async def get_chat(self, chat_id: str | int) -> FakeUser:
+        try:
+            return FakeUser(self.chats[str(chat_id)])
+        except KeyError:
+            raise LookupError(f"no chat {chat_id!r}") from None
 
 
 def make_text_update(text: str, user_id: int = 1) -> tuple[FakeUpdate, FakeMessage]:

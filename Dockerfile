@@ -41,7 +41,7 @@ FROM base AS runtime
 EXPOSE 60000 60001
 
 RUN useradd --create-home --uid 1000 bot \
-    && mkdir -p /data/downloads \
+    && mkdir -p /data/downloads /data/state \
     && chown -R bot:bot /data
 USER bot
 

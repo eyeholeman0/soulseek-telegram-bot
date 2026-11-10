@@ -8,8 +8,11 @@ services:
     environment:
       # Container paths for the downloads volume shared back to Soulseek.
       DOWNLOADS_DIR: /data/downloads
+      # Runtime-managed allowlist (admin's /admin allow|disallow changes).
+      ACCESS_FILE: /data/state/access.json
     volumes:
       - downloads:/data/downloads
+      - bot-data:/data/state
     ports:
       # Soulseek listening ports: peers connect back to these to deliver
       # search results AND to open transfer connections for downloads. Both
@@ -38,4 +41,5 @@ services:
 
 volumes:
   downloads:
+  bot-data:
   telegram-bot-api-data:

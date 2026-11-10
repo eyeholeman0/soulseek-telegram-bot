@@ -40,6 +40,7 @@ DEFAULT_DOWNLOADS_DIR = "downloads"
 DEFAULT_MAX_UPLOAD_MB = 50
 MAX_UPLOAD_MB_LIMIT = 2000
 DEFAULT_DOWNLOAD_RETENTION_MB = 10_240
+DEFAULT_ACCESS_FILE = "data/access.json"
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,6 +50,7 @@ class Settings:
     telegram_bot_token: str
     soulseek_username: str
     soulseek_password: str
+    admin_user_id: int
     soulseek_host: str = DEFAULT_SOULSEEK_HOST
     soulseek_port: int = DEFAULT_SOULSEEK_PORT
     soulseek_listen_port: int = DEFAULT_SOULSEEK_LISTEN_PORT
@@ -65,12 +67,8 @@ class Settings:
     share_downloads: bool = True
     telegram_api_base_url: str = ""
     allowed_user_ids: frozenset[int] = field(default_factory=frozenset)
+    access_file: str = DEFAULT_ACCESS_FILE
     log_level: str = "INFO"
-
-    @property
-    def is_restricted(self) -> bool:
-        """True when the bot only serves an allowlist of users."""
-        return bool(self.allowed_user_ids)
 
     @property
     def max_upload_bytes(self) -> int:
@@ -81,10 +79,6 @@ class Settings:
     def download_retention_bytes(self) -> int:
         """Disk budget for the downloads directory before old files are pruned."""
         return self.download_retention_mb * 1024 * 1024
-
-    def is_allowed(self, user_id: int) -> bool:
-        """Return whether ``user_id`` may use the bot."""
-        return not self.is_restricted or user_id in self.allowed_user_ids
 
 
 def load_settings(env_file: str | Path = DEFAULT_ENV_FILE) -> Settings:
@@ -170,6 +164,8 @@ def load_settings(env_file: str | Path = DEFAULT_ENV_FILE) -> Settings:
     soulseek_upnp = _parse_bool("SOULSEEK_UPNP", False, errors)
 
     allowed_user_ids = _parse_user_ids(os.environ.get("TELEGRAM_ALLOWED_USER_IDS", ""), errors)
+    admin_user_id = _resolve_admin_id(allowed_user_ids, errors)
+    access_file = os.environ.get("ACCESS_FILE", "").strip() or DEFAULT_ACCESS_FILE
 
     log_level = os.environ.get("LOG_LEVEL", "INFO").strip().upper() or "INFO"
     if log_level not in VALID_LOG_LEVELS:
@@ -182,6 +178,7 @@ def load_settings(env_file: str | Path = DEFAULT_ENV_FILE) -> Settings:
         telegram_bot_token=token,
         soulseek_username=os.environ.get("SOULSEEK_USERNAME", "").strip(),
         soulseek_password=os.environ.get("SOULSEEK_PASSWORD", ""),
+        admin_user_id=admin_user_id,
         soulseek_host=os.environ.get("SOULSEEK_HOST", DEFAULT_SOULSEEK_HOST).strip()
         or DEFAULT_SOULSEEK_HOST,
         soulseek_port=soulseek_port,
@@ -199,6 +196,7 @@ def load_settings(env_file: str | Path = DEFAULT_ENV_FILE) -> Settings:
         share_downloads=share_downloads,
         telegram_api_base_url=telegram_api_base_url,
         allowed_user_ids=allowed_user_ids,
+        access_file=access_file,
         log_level=log_level,
     )
 
@@ -290,3 +288,28 @@ def _parse_user_ids(raw: str, errors: list[str]) -> frozenset[int]:
                 f"TELEGRAM_ALLOWED_USER_IDS entries must be numeric user IDs, got {piece!r}."
             )
     return frozenset(ids)
+
+
+def _resolve_admin_id(allowed: frozenset[int], errors: list[str]) -> int:
+    """Determine the bot admin from ``TELEGRAM_ADMIN_ID`` or the allowlist.
+
+    The admin is ``TELEGRAM_ADMIN_ID`` when set; otherwise the single entry of
+    ``TELEGRAM_ALLOWED_USER_IDS`` becomes the admin (the common deployment: one
+    allowed id in ``.env`` that administers the bot). Returns ``0`` as a
+    placeholder when no admin can be determined — ``load_settings`` reports the
+    collected error before any :class:`Settings` is built.
+    """
+    raw = os.environ.get("TELEGRAM_ADMIN_ID", "").strip()
+    if raw:
+        try:
+            return int(raw)
+        except ValueError:
+            errors.append(f"TELEGRAM_ADMIN_ID must be a numeric user ID, got {raw!r}.")
+            return 0
+    if len(allowed) == 1:
+        return next(iter(allowed))
+    errors.append(
+        "TELEGRAM_ADMIN_ID is required unless TELEGRAM_ALLOWED_USER_IDS lists exactly "
+        "one user ID (which then becomes the bot admin)."
+    )
+    return 0

@@ -39,6 +39,9 @@ class SoulseekClient(Protocol):
 
         Yields zero or more batches of newly found :class:`Source` offers and
         finishes after roughly ``timeout`` seconds. A batch may be empty.
+        Consumers may also stop iterating early (e.g. once enough results
+        arrived) — implementations are async generators, so closing them
+        should abort the underlying search.
 
         Raises:
             SoulseekConnectionError: if the connection is lost mid-search.

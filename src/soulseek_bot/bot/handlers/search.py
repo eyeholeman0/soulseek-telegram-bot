@@ -14,6 +14,7 @@ search must not block the whole bot, so it is dispatched with
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import time
 
@@ -21,6 +22,7 @@ from telegram import Update
 from telegram.ext import ContextTypes
 
 from soulseek_bot.bot.formatting import (
+    DENIED_TEXT,
     esc,
     format_download_complete,
     format_download_failed,
@@ -57,6 +59,7 @@ from soulseek_bot.bot.utils import (
 from soulseek_bot.config import Settings
 from soulseek_bot.exceptions import SearchNotFoundError, SoulseekError
 from soulseek_bot.models import DownloadProgress, DownloadState
+from soulseek_bot.services.access import AccessControl
 from soulseek_bot.services.search_service import SearchService
 from soulseek_bot.services.storage import prune_downloads
 from soulseek_bot.soulseek.client import SoulseekClient
@@ -77,10 +80,12 @@ class SearchHandlers:
         settings: Settings,
         service: SearchService,
         client: SoulseekClient,
+        access: AccessControl,
     ) -> None:
         self._settings = settings
         self._service = service
         self._client = client
+        self._access = access
         self._active_downloads: set[tuple[int, str, str]] = set()
         """In-flight downloads keyed by ``(owner_id, remote user, filename)``."""
 
@@ -95,12 +100,9 @@ class SearchHandlers:
         if message is None or user is None:
             return
 
-        if not self._settings.is_allowed(user.id):
+        if not self._access.is_allowed(user.id):
             logger.info("Rejected user %s (not in allowlist)", user.id)
-            await safe_reply(
-                message,
-                "🚫 This bot is private. Ask its owner to add you to the allowlist.",
-            )
+            await safe_reply(message, DENIED_TEXT)
             return
 
         query = (message.text or "").strip()
@@ -135,19 +137,35 @@ class SearchHandlers:
     # ------------------------------------------------------------------
 
     async def _run_search(self, token: str, status_message) -> None:
-        """Collect Soulseek results, keeping the status message up to date."""
+        """Collect Soulseek results, keeping the status message up to date.
+
+        Collection stops as soon as the ``max_results`` unique-file cap is
+        reached — the user then sees the results immediately instead of
+        waiting out the search timeout. Closing the generator (``aclosing``)
+        tells the client to stop the underlying Soulseek search.
+        """
         session = self._service.get_session(token)
         query = session.query
         last_edit = time.monotonic()
         try:
-            async for batch in self._client.search(query, timeout=self._settings.search_timeout):
-                self._service.add_sources(token, batch)
-                now = time.monotonic()
-                if now - last_edit >= _STATUS_EDIT_INTERVAL:
-                    last_edit = now
-                    await safe_edit_message(
-                        status_message, format_searching(query, len(session.matches))
-                    )
+            async with contextlib.aclosing(
+                self._client.search(query, timeout=self._settings.search_timeout)
+            ) as batches:
+                async for batch in batches:
+                    self._service.add_sources(token, batch)
+                    if session.is_full:
+                        logger.info(
+                            "Search %r reached the %d-result limit — stopping early",
+                            token,
+                            session.max_results,
+                        )
+                        break
+                    now = time.monotonic()
+                    if now - last_edit >= _STATUS_EDIT_INTERVAL:
+                        last_edit = now
+                        await safe_edit_message(
+                            status_message, format_searching(query, len(session.matches))
+                        )
         except SoulseekError as exc:
             logger.warning("Search %r failed: %s", token, exc)
             await safe_edit_message(status_message, format_search_failed(query, str(exc)))
@@ -189,7 +207,7 @@ class SearchHandlers:
             await safe_answer_callback(query, "That button is invalid.", show_alert=True)
             return
 
-        if update.effective_user is None or not self._settings.is_allowed(update.effective_user.id):
+        if update.effective_user is None or not self._access.is_allowed(update.effective_user.id):
             await safe_answer_callback(query, "This bot is private.", show_alert=True)
             return
         owner_id = update.effective_user.id

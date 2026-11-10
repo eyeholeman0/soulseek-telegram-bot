@@ -1,4 +1,8 @@
-"""``/start``, ``/help`` and unknown-command handlers."""
+"""``/start``, ``/help`` and unknown-command handlers.
+
+Every entry point is gated on the allowlist: users who may not use the bot
+get the generic "private bot" notice instead of the welcome text.
+"""
 
 from __future__ import annotations
 
@@ -7,7 +11,9 @@ import logging
 from telegram import Update
 from telegram.ext import ContextTypes
 
+from soulseek_bot.bot.formatting import DENIED_TEXT
 from soulseek_bot.bot.utils import safe_reply
+from soulseek_bot.services.access import AccessControl
 
 logger = logging.getLogger(__name__)
 
@@ -48,26 +54,43 @@ UNKNOWN_COMMAND_TEXT = """\
 🤷 Unknown command. Try /help — or just type what you are looking for!"""
 
 
-async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Handle ``/start``."""
-    message = update.effective_message
-    if message is None:
-        return
-    logger.info(" /start from user %s", update.effective_user.id if update.effective_user else "?")
-    await safe_reply(message, WELCOME_TEXT)
+class StartHandlers:
+    """Holds the access control the entry-point handlers need (dependency injection)."""
 
+    def __init__(self, access: AccessControl) -> None:
+        self._access = access
 
-async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Handle ``/help``."""
-    message = update.effective_message
-    if message is None:
-        return
-    await safe_reply(message, HELP_TEXT)
+    async def on_start(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Handle ``/start``."""
+        message = update.effective_message
+        user = update.effective_user
+        if message is None or user is None:
+            return
+        if not self._access.is_allowed(user.id):
+            logger.info("Rejected /start from user %s (not in allowlist)", user.id)
+            await safe_reply(message, DENIED_TEXT)
+            return
+        logger.info(" /start from user %s", user.id)
+        await safe_reply(message, WELCOME_TEXT)
 
+    async def on_help(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Handle ``/help``."""
+        message = update.effective_message
+        user = update.effective_user
+        if message is None or user is None:
+            return
+        if not self._access.is_allowed(user.id):
+            await safe_reply(message, DENIED_TEXT)
+            return
+        await safe_reply(message, HELP_TEXT)
 
-async def cmd_unknown(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Handle any other ``/command``."""
-    message = update.effective_message
-    if message is None:
-        return
-    await safe_reply(message, UNKNOWN_COMMAND_TEXT)
+    async def on_unknown(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Handle any other ``/command``."""
+        message = update.effective_message
+        user = update.effective_user
+        if message is None or user is None:
+            return
+        if not self._access.is_allowed(user.id):
+            await safe_reply(message, DENIED_TEXT)
+            return
+        await safe_reply(message, UNKNOWN_COMMAND_TEXT)

@@ -109,6 +109,32 @@ class TestAggregateSources:
         assert match.best_source.user == "waiting"
         assert [s.user for s in match.sources] == ["waiting", "ready", "busy"]
 
+    def test_bitrate_and_duration_come_from_any_source(self):
+        """A metadata-less best source must not hide what other sources know."""
+        sources = [
+            make_source(user="best", filename="/a/song.mp3", size=1, slots_free=1),
+            make_source(
+                user="meta",
+                filename="/a/song.mp3",
+                size=1,
+                slots_free=0,
+                bitrate=320,
+                duration=257,
+            ),
+        ]
+
+        match = aggregate_sources(sources)[0]
+
+        assert match.best_source.user == "best"  # ranking ignores metadata
+        assert match.bitrate == 320
+        assert match.duration == 257
+
+    def test_bitrate_is_none_when_no_source_reports_it(self):
+        match = aggregate_sources([make_source()])[0]
+
+        assert match.bitrate is None
+        assert match.duration is None
+
     def test_empty_input_gives_no_matches(self):
         assert aggregate_sources([]) == []
 
@@ -138,6 +164,15 @@ class TestSearchSession:
         assert session.is_empty
         session.add_sources([make_source()])
         assert not session.is_empty
+
+    def test_is_full_tracks_max_results(self):
+        session = SearchSession(token="t", query="q", owner_id=1, max_results=2)
+        assert not session.is_full
+
+        session.add_sources(
+            [make_source(user="a", filename=f"/f{i}/s{i}.mp3", size=i) for i in range(2)]
+        )
+        assert session.is_full
 
 
 class TestToken:

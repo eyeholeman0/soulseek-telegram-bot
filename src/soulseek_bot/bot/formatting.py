@@ -14,6 +14,9 @@ from soulseek_bot.models import DownloadProgress, DownloadState, FileMatch, Page
 
 _SIZE_UNITS = ("B", "KB", "MB", "GB", "TB")
 
+DENIED_TEXT = "🚫 This bot is private. Ask its owner to add you to the allowlist."
+"""Shown to users who are not on the allowlist, on every entry point."""
+
 
 def esc(text: str) -> str:
     """Escape ``text`` for Telegram HTML parse mode."""
@@ -112,7 +115,11 @@ def format_match_summary(number: int, match: FileMatch) -> str:
     """A compact two-line summary of one match, as rendered in the results list."""
     users = match.user_count
     user_word = "user" if users == 1 else "users"
-    return f"<b>{number}.</b> {esc(match.name)}\n    {human_size(match.size)} • {users} {user_word}"
+    parts = [human_size(match.size)]
+    if match.bitrate:
+        parts.append(f"{match.bitrate} kbps")
+    parts.append(f"{users} {user_word}")
+    return f"<b>{number}.</b> {esc(match.name)}\n    {esc(' • '.join(parts))}"
 
 
 def format_match_detail(match: FileMatch) -> str:

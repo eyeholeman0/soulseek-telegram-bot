@@ -21,10 +21,12 @@ from telegram.ext import (
 )
 
 from soulseek_bot.bot.handlers import errors as error_handlers
+from soulseek_bot.bot.handlers.admin import AdminHandlers
 from soulseek_bot.bot.handlers.search import SearchHandlers
-from soulseek_bot.bot.handlers.start import cmd_help, cmd_start, cmd_unknown
+from soulseek_bot.bot.handlers.start import StartHandlers
 from soulseek_bot.config import Settings, load_settings
 from soulseek_bot.exceptions import ConfigurationError, SoulseekError
+from soulseek_bot.services.access import AccessControl
 from soulseek_bot.services.search_service import SearchService
 from soulseek_bot.services.store import SessionStore
 from soulseek_bot.soulseek.aioslsk_client import AioSlskClient
@@ -35,14 +37,18 @@ logger = logging.getLogger(__name__)
 LOG_FORMAT = "%(asctime)s %(levelname)-8s %(name)s: %(message)s"
 
 
-def build_application(settings: Settings, client: SoulseekClient) -> Application:
+def build_application(
+    settings: Settings, client: SoulseekClient, access: AccessControl
+) -> Application:
     """Build the fully wired Telegram ``Application`` (no network I/O here)."""
     service = SearchService(
         SessionStore(),
         results_per_page=settings.results_per_page,
         max_results=settings.max_results,
     )
-    search_handlers = SearchHandlers(settings, service, client)
+    start_handlers = StartHandlers(access)
+    admin_handlers = AdminHandlers(access)
+    search_handlers = SearchHandlers(settings, service, client, access)
 
     builder = (
         Application.builder()
@@ -55,11 +61,12 @@ def build_application(settings: Settings, client: SoulseekClient) -> Application
         builder.base_url(settings.telegram_api_base_url)
     app = builder.build()
 
-    app.add_handler(CommandHandler("start", cmd_start))
-    app.add_handler(CommandHandler("help", cmd_help))
+    app.add_handler(CommandHandler("start", start_handlers.on_start))
+    app.add_handler(CommandHandler("help", start_handlers.on_help))
+    app.add_handler(CommandHandler("admin", admin_handlers.on_admin))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, search_handlers.on_text))
     app.add_handler(CallbackQueryHandler(search_handlers.on_callback))
-    app.add_handler(MessageHandler(filters.COMMAND, cmd_unknown))
+    app.add_handler(MessageHandler(filters.COMMAND, start_handlers.on_unknown))
     app.add_error_handler(error_handlers.on_error)
     return app
 
@@ -134,7 +141,18 @@ def main() -> None:
         download_dir=settings.downloads_dir,
         share_dir=settings.downloads_dir if settings.share_downloads else None,
     )
-    app = build_application(settings, client)
+    access = AccessControl.load(
+        path=settings.access_file,
+        admin_id=settings.admin_user_id,
+        seed_allowed=settings.allowed_user_ids,
+    )
+    logger.info(
+        "Access control: admin=%s, %d allowed user(s), state at %s",
+        access.admin_id,
+        len(access.allowed_ids),
+        settings.access_file,
+    )
+    app = build_application(settings, client, access)
 
     logger.info("Starting bot (long polling)…")
     app.run_polling(

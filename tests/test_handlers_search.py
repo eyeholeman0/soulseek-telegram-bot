@@ -7,6 +7,8 @@ from soulseek_bot.bot.keyboards import decode_callback
 from soulseek_bot.config import Settings
 from soulseek_bot.exceptions import SoulseekConnectionError
 from soulseek_bot.models import DownloadProgress, DownloadState
+from soulseek_bot.services.access import AccessControl
+from soulseek_bot.services.search_service import SearchService
 from tests.fakes import (
     FakeContext,
     FakeSoulseekClient,
@@ -116,16 +118,10 @@ class TestTextQueries:
         assert "limited to 100 characters" in message.last_reply_text
         assert fake_client.searches == []
 
-    async def test_user_not_on_allowlist_is_rejected(self, service, fake_client, context):
-        restricted = Settings(
-            telegram_bot_token="1:x",
-            soulseek_username="u",
-            soulseek_password="p",
-            allowed_user_ids=frozenset({999}),
-            results_per_page=2,
-            max_results=10,
+    async def test_user_not_on_allowlist_is_rejected(self, settings, service, fake_client, context):
+        handlers = SearchHandlers(
+            settings, service, fake_client, AccessControl(admin_id=999, allowed={999})
         )
-        handlers = SearchHandlers(restricted, service, fake_client)
         update, message = make_text_update("daft punk", user_id=1)
 
         await handlers.on_text(update, context)
@@ -133,6 +129,22 @@ class TestTextQueries:
         assert "private" in message.last_reply_text
         assert fake_client.searches == []
         assert context.application.tasks == []
+
+    async def test_search_shows_results_early_at_max_results(
+        self, settings, store, fake_client, context, access
+    ):
+        """Reaching MAX_RESULTS must stop the search now, not at the timeout."""
+        service = SearchService(store, results_per_page=2, max_results=1)
+        handlers = SearchHandlers(settings, service, fake_client, access)
+        fake_client.batches = [unique_sources(3), unique_sources(3), unique_sources(3)]
+
+        message = await start_search(handlers, fake_client, context)
+
+        assert len(fake_client.yielded) == 1  # later batches never consumed
+        status = message.replies[-1]
+        text, kwargs = status.edits[-1]
+        assert "Results" in text
+        assert kwargs["reply_markup"] is not None
 
 
 class TestCallbacks:
@@ -217,16 +229,12 @@ class TestCallbacks:
         text, _ = query.answers[-1]
         assert "Unknown action" in text
 
-    async def test_disallowed_user_cannot_use_buttons(self, service, fake_client, context):
-        restricted = Settings(
-            telegram_bot_token="1:x",
-            soulseek_username="u",
-            soulseek_password="p",
-            allowed_user_ids=frozenset({999}),
-            results_per_page=2,
-            max_results=10,
+    async def test_disallowed_user_cannot_use_buttons(
+        self, settings, service, fake_client, context
+    ):
+        handlers = SearchHandlers(
+            settings, service, fake_client, AccessControl(admin_id=999, allowed={999})
         )
-        handlers = SearchHandlers(restricted, service, fake_client)
         update, query = make_callback_update("sr:sometoken:0", user_id=1)
 
         await handlers.on_callback(update, context)
@@ -239,18 +247,19 @@ class TestDownloads:
     """The download button: fetch from the peer, deliver as a document."""
 
     async def test_download_sends_document_and_completes(
-        self, service, fake_client, context, tmp_path
+        self, service, fake_client, context, access, tmp_path
     ):
         settings = Settings(
             telegram_bot_token="1:x",
             soulseek_username="u",
             soulseek_password="p",
+            admin_user_id=1,
             search_timeout=0.5,
             results_per_page=2,
             max_results=10,
             downloads_dir=str(tmp_path / "downloads"),
         )
-        handlers = SearchHandlers(settings, service, fake_client)
+        handlers = SearchHandlers(settings, service, fake_client, access)
         _, token = await searched(handlers, fake_client, context)
         payload = tmp_path / "song0.mp3"
         payload.write_bytes(b"music-bytes")
@@ -290,17 +299,18 @@ class TestDownloads:
         assert document_reply.document.filename == "song0.mp3"
         assert "song0.mp3" in document_reply.document_kwargs["caption"]
 
-    async def test_oversized_download_is_refused(self, service, fake_client, context):
+    async def test_oversized_download_is_refused(self, service, fake_client, context, access):
         settings = Settings(
             telegram_bot_token="1:x",
             soulseek_username="u",
             soulseek_password="p",
+            admin_user_id=1,
             search_timeout=0.5,
             results_per_page=2,
             max_results=10,
             max_upload_mb=0,  # every file is over the limit
         )
-        handlers = SearchHandlers(settings, service, fake_client)
+        handlers = SearchHandlers(settings, service, fake_client, access)
         _, token = await searched(handlers, fake_client, context)
 
         update, query = make_callback_update(f"sd:{token}:0")
